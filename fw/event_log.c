@@ -252,6 +252,24 @@ no_buffer_space:
 	}
 }
 
+/*
+ * Serialization state for one uncommitted binary event.
+ *
+ * @start	- start of the complete event in the mmap buffer;
+ * @p		- current write position;
+ * @body	- body length prefix address, or NULL if no body was started;
+ * @room	- remaining writable bytes, capped at the body length limit while
+ *		  serializing body fields;
+ * @tail_room	- bytes withheld by the body length cap, restored for trailers;
+ */
+typedef struct {
+	char *start;
+	char *p;
+	char *body;
+	unsigned int room;
+	unsigned int tail_room;
+} TfwLogWriter;
+
 /**
  * The set of fnctions to write data into the buffer.
  *
@@ -261,6 +279,8 @@ no_buffer_space:
  * Dynamic-size types consist of two parts: a 16-bit length field and a body
  * with a maximum length of 16 bits. The length is written first, followed by
  * the body.
+ * The helpers update the writer's position and remaining room, returning
+ * errors to the caller. Callers must stop writing after the first error.
  *
  * To write into the buffer fixed-size type use pre-defined helpers
  * tfw_log_write_(typename), or if necessary define the new one using
@@ -298,62 +318,114 @@ no_buffer_space:
 
 #define __DEFINE_TYPED_LOG_WRITE(name, type, type_assert)                       \
 static inline __must_check int							\
-tfw_log_write_##name(char **buff, type val, unsigned int *room_size)		\
+tfw_log_write_##name(TfwLogWriter *writer, type val)				\
 {										\
 	type_assert;								\
-	if (unlikely(*room_size < sizeof(type)))				\
+	if (unlikely(writer->room < sizeof(type)))				\
 		return -ENOSPC;							\
-	*(type *)(*buff) = val;							\
-	*buff += sizeof(type);							\
-	*room_size -= sizeof(type);						\
+	*(type *)writer->p = val;						\
+	writer->p += sizeof(type);						\
+	writer->room -= sizeof(type);						\
 	return 0;								\
 }
 
 static inline __must_check int
-tfw_log_write_bin(char **buff, const void *data, size_t size,
-		  unsigned int *room_size)
+tfw_log_write_bin(TfwLogWriter *writer, const void *data, size_t size)
 {
 	TfwLogFieldLen data_len = min_t(size_t, size,
 					TFW_EVENT_LOG_MAX_BIN_LEN);
 	unsigned int total_len = data_len + sizeof(data_len);
 
-	if (unlikely(*room_size < total_len))
+	if (unlikely(writer->room < total_len))
 		return -ENOSPC;
 
 	/* Write size of the data. */
-	*(TfwLogFieldLen *)(*buff) = data_len;
-	*buff += sizeof(data_len);
+	*(TfwLogFieldLen *)writer->p = data_len;
+	writer->p += sizeof(data_len);
 
-	memcpy_fast(*buff, data, data_len);
-	*buff += data_len;
-	*room_size -= total_len;
+	memcpy_fast(writer->p, data, data_len);
+	writer->p += data_len;
+	writer->room -= total_len;
 
 	return 0;
 }
 
 static inline __must_check int
-tfw_log_write_tfwstr_as_bin(char **buff, const TfwStr *str,
-			    unsigned int *room_size)
+tfw_log_write_tfwstr_as_bin(TfwLogWriter *writer, const TfwStr *str)
 {
 	const TfwStr *c, *end;
 	TfwLogFieldLen len = min_t(size_t, str->len, TFW_EVENT_LOG_MAX_BIN_LEN);
 
-	if (unlikely(*room_size < len + sizeof(len)))
+	if (unlikely(writer->room < len + sizeof(len)))
 		return -ENOSPC;
 
 	/* Write size of the data. */
-	*(TfwLogFieldLen *)(*buff) = len;
-	*buff += sizeof(len);
-	*room_size -= sizeof(len);
+	*(TfwLogFieldLen *)writer->p = len;
+	writer->p += sizeof(len);
+	writer->room -= sizeof(len);
 
 	TFW_STR_FOR_EACH_CHUNK(c, str, end) {
 		TfwLogFieldLen cur_len = min_t(size_t, len, c->len);
 
-		memcpy_fast(*buff, c->data, cur_len);
-		*buff += cur_len;
+		memcpy_fast(writer->p, c->data, cur_len);
+		writer->p += cur_len;
 		len -= cur_len;
-		*room_size -= cur_len;
+		writer->room -= cur_len;
 	}
+
+	return 0;
+}
+
+static inline __must_check int
+tfw_log_write_str_as_bin(TfwLogWriter *writer, const char *str, int size)
+{
+	if (unlikely(size < 0 || !str))
+		return -EINVAL;
+
+	if (size > (int)(TFW_EVENT_LOG_MAX_BIN_LEN - sizeof(TfwLogFieldLen)))
+		return -EINVAL;
+
+	return tfw_log_write_bin(writer, str, size);
+}
+
+static inline __must_check int
+tfw_log_write_bin_begin(TfwLogWriter *writer)
+{
+	if (unlikely(writer->room < sizeof(TfwLogFieldLen)))
+		return -ENOSPC;
+
+	writer->body = writer->p;
+	writer->p += sizeof(TfwLogFieldLen);
+	writer->room -= sizeof(TfwLogFieldLen);
+	/* Cap the whole body, including every string's length prefix. */
+	if (writer->room > TFW_EVENT_LOG_MAX_BIN_LEN) {
+		writer->tail_room = writer->room - TFW_EVENT_LOG_MAX_BIN_LEN;
+		writer->room = TFW_EVENT_LOG_MAX_BIN_LEN;
+	}
+
+	return 0;
+}
+
+static void
+tfw_log_write_bin_end(TfwLogWriter *writer)
+{
+	if (!writer->body)
+		return;
+
+	*(TfwLogFieldLen *)writer->body = writer->p - writer->body -
+					sizeof(TfwLogFieldLen);
+	writer->room += writer->tail_room;
+}
+
+static inline __must_check int
+tfw_log_init_writer(TfwLogWriter *writer)
+{
+	writer->room = tfw_mmap_buffer_get_room(mmap_buffer, &writer->start);
+	if (unlikely(writer->room < sizeof(TfwBinLogEvent)))
+		return -ENOSPC;
+
+	writer->room -= sizeof(TfwBinLogEvent);
+	writer->p = writer->start + sizeof(TfwBinLogEvent);
 
 	return 0;
 }
@@ -362,115 +434,11 @@ DEFINE_TYPED_LOG_WRITE(uchar, u8)
 DEFINE_TYPED_LOG_WRITE(ushort, u16)
 DEFINE_TYPED_LOG_WRITE(uint, u32)
 DEFINE_TYPED_LOG_WRITE(ulong, u64)
+DEFINE_TYPED_LOG_WRITE(int, s32)
+DEFINE_TYPED_LOG_WRITE(long, s64)
 DEFINE_TYPED_LOG_WRITE(ipv6, struct in6_addr)
 DEFINE_TYPED_LOG_WRITE_ALIAS(tft_as_ulong, unsigned long, TlsTft)
 DEFINE_TYPED_LOG_WRITE_ALIAS(tfh_as_ulong, unsigned long, HttpTfh)
-
-/*
- * Use these aliases when only the serialized width of fixed-size data matters.
- * They do not enforce whether the argument is signed or unsigned.
- */
-#define tfw_log_write_8bit tfw_log_write_uchar
-#define tfw_log_write_16bit tfw_log_write_ushort
-#define tfw_log_write_32bit tfw_log_write_uint
-#define tfw_log_write_64bit tfw_log_write_ulong
-
-static inline __must_check int
-tfw_log_vwrite_bin(char **buff, unsigned int *room_size, const char *fmt,
-		   va_list args)
-{
-	unsigned long long num;
-	unsigned char type = FORMAT_TYPE_NONE;
-	int precision;
-	TfwLogFieldLen *size = (TfwLogFieldLen *)(*buff);
-
-	if (unlikely(*room_size < sizeof(TfwLogFieldLen)))
-		return -ENOSPC;
-
-	*size = 0;
-	*buff += sizeof(TfwLogFieldLen);
-	*room_size -= sizeof(TfwLogFieldLen);
-
-	while (*fmt) {
-		int read = format_decode(fmt, &type, &precision);
-
-		fmt += read;
-
-		switch (type) {
-		case FORMAT_TYPE_INVALID:
-			goto drop;
-		case FORMAT_TYPE_UBYTE:
-		case FORMAT_TYPE_BYTE:
-		case FORMAT_TYPE_CHAR:
-			unsigned char c = (unsigned char)va_arg(args, int);
-
-			if (tfw_log_write_8bit(buff, c, room_size))
-				goto drop;
-			*size += sizeof(char);
-			break;
-		case FORMAT_TYPE_STR:
-			char *str = va_arg(args, char *);
-			TfwLogFieldLen max_len = TFW_EVENT_LOG_MAX_BIN_LEN -
-				sizeof(TfwLogFieldLen);
-			size_t len;
-
-			/*
-			 * Handle %.*s format and regular null-terminated
-			 * string.
-			 */
-			len = precision > -1 ? precision : strlen(str);
-
-			if (len > max_len)
-				return -EINVAL;
-
-			if (unlikely(*room_size < len + sizeof(TfwLogFieldLen)))
-				return -ENOSPC;
-
-			/* Write size of the data. */
-			*(TfwLogFieldLen *)(*buff) = len;
-			*buff += sizeof(TfwLogFieldLen);
-
-			memcpy_fast(*buff, str, len);
-			*buff += len;
-			*room_size -= len + sizeof(TfwLogFieldLen);
-			*size += len + sizeof(TfwLogFieldLen);
-			break;
-		case FORMAT_TYPE_ULONG:
-		case FORMAT_TYPE_LONG:
-			num = va_arg(args, long);
-			if (tfw_log_write_64bit(buff, num, room_size))
-				goto drop;
-			*size += sizeof(unsigned long);
-			break;
-		case FORMAT_TYPE_USHORT:
-		case FORMAT_TYPE_SHORT:
-			num = (short) va_arg(args, int);
-
-			if (tfw_log_write_16bit(buff, num, room_size))
-				goto drop;
-			*size += sizeof(short);
-			break;
-		case FORMAT_TYPE_UINT:
-		case FORMAT_TYPE_INT:
-			num = (int) va_arg(args, int);
-			if (tfw_log_write_32bit(buff, num, room_size))
-				goto drop;
-			*size += sizeof(unsigned int);
-			break;
-		case FORMAT_TYPE_PRECISION:
-			precision = (int) va_arg(args, int);
-			break;
-		default:
-			WARN_ONCE(1, "Unsupported pattern for binary field\n");
-			goto drop;
-		}
-	}
-
-	return 0;
-
-drop:
-	return -1;
-}
 
 static void
 do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
@@ -478,21 +446,17 @@ do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
 {
 	u64 *dropped = this_cpu_ptr(&mmap_log_dropped), dropped_tmp;
 	TfwBinLogEvent *event;
-	unsigned int room_size, resp_time;
+	TfwLogWriter writer = {};
+	unsigned int resp_time;
 	TfwStr referer, ua;
-	char *data, *p;
 	struct timespec64 ts;
 	TlsTft *tls_tft = TFW_CONN_TLS(req->conn) ?
 		&tfw_tls_context(req->conn)->sess.tft : NULL;
 
-	room_size = tfw_mmap_buffer_get_room(mmap_buffer, &data);
-	if (room_size < sizeof(TfwBinLogEvent))
+	if (unlikely(tfw_log_init_writer(&writer)))
 		goto drop;
 
-	room_size -= sizeof(TfwBinLogEvent);
-
-	event = (TfwBinLogEvent *)data;
-	p = data + sizeof(TfwBinLogEvent);
+	event = (TfwBinLogEvent *)writer.start;
 
 	tfw_current_timestamp_ts64(&ts);
 	event->timestamp = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -500,54 +464,53 @@ do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
 	/* Enable all the fields */
 	event->fields = TFW_MMAP_LOG_ENABLE_ALL_FIELDS(TFW_MMAP_LOG_MAX);
 
-	if (tfw_log_write_ipv6(&p, req->conn->peer->addr.sin6_addr, &room_size))
+	if (tfw_log_write_ipv6(&writer, req->conn->peer->addr.sin6_addr))
 		goto drop;
-	if (tfw_log_write_uchar(&p, req->method, &room_size))
+	if (tfw_log_write_uchar(&writer, req->method))
 		goto drop;
-	if (tfw_log_write_uchar(&p, req->version, &room_size))
+	if (tfw_log_write_uchar(&writer, req->version))
 		goto drop;
-	if (tfw_log_write_ushort(&p, resp_status, &room_size))
+	if (tfw_log_write_ushort(&writer, resp_status))
 		goto drop;
-	if (tfw_log_write_ulong(&p, resp_content_length, &room_size))
+	if (tfw_log_write_ulong(&writer, resp_content_length))
 		goto drop;
 	resp_time = jiffies_to_msecs(jiffies - req->jrxtstamp);
-	if (tfw_log_write_uint(&p, resp_time, &room_size))
+	if (tfw_log_write_uint(&writer, resp_time))
 		goto drop;
 
 	if (req->vhost && req->vhost->name.len) {
-		if (tfw_log_write_bin(&p, req->vhost->name.data,
-				      req->vhost->name.len,
-				      &room_size))
+		if (tfw_log_write_bin(&writer, req->vhost->name.data,
+				      req->vhost->name.len))
 			goto drop;
 	} else {
 		TFW_MMAP_LOG_FIELD_RESET(event, TFW_MMAP_LOG_VHOST);
 	}
 
-	if (tfw_log_write_tfwstr_as_bin(&p, &req->uri_path, &room_size))
+	if (tfw_log_write_tfwstr_as_bin(&writer, &req->uri_path))
 		goto drop;
 
 	referer = get_http_header_value(req->version,
 					req->h_tbl->tbl + TFW_HTTP_HDR_REFERER);
-	if (tfw_log_write_tfwstr_as_bin(&p, &referer, &room_size))
+	if (tfw_log_write_tfwstr_as_bin(&writer, &referer))
 		goto drop;
 
 	ua = get_http_header_value(req->version,
 				   req->h_tbl->tbl + TFW_HTTP_HDR_USER_AGENT);
-	if (tfw_log_write_tfwstr_as_bin(&p, &ua, &room_size))
+	if (tfw_log_write_tfwstr_as_bin(&writer, &ua))
 		goto drop;
 
 	if (tls_tft) {
-		if (tfw_log_write_tft_as_ulong(&p, *tls_tft, &room_size))
+		if (tfw_log_write_tft_as_ulong(&writer, *tls_tft))
 			goto drop;
 	} else {
 		TFW_MMAP_LOG_FIELD_RESET(event, TFW_MMAP_LOG_TFT);
 	}
 
-	if (tfw_log_write_tfh_as_ulong(&p, req->tfh, &room_size))
+	if (tfw_log_write_tfh_as_ulong(&writer, req->tfh))
 		goto drop;
 
 	if (*dropped) {
-		if (tfw_log_write_ulong(&p, *dropped, &room_size))
+		if (tfw_log_write_ulong(&writer, *dropped))
 			goto drop;
 		/* Save dropped to restore if commit failed. */
 		dropped_tmp = *dropped;
@@ -556,8 +519,9 @@ do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
 		TFW_MMAP_LOG_FIELD_RESET(event, TFW_MMAP_LOG_DROPPED);
 	}
 
-	if (tfw_mmap_buffer_commit(mmap_buffer, p - data) != 0) {
-		T_DBG("Incorrect data size at commit: %ld", p - data);
+	if (tfw_mmap_buffer_commit(mmap_buffer, writer.p - writer.start) != 0) {
+		T_DBG("Incorrect data size at commit: %ld",
+		      writer.p - writer.start);
 		*dropped = dropped_tmp;
 		goto drop;
 	}
@@ -568,28 +532,20 @@ drop:
 	++*dropped;
 }
 
-void
-_log_security_event(TfwLogEventType event_type, TfwEventParams params,
-		    const TfwAddr *addr, unsigned short local_port,
-		    bool ip_block, const char *fmt, ...)
+static __must_check int
+log_security_begin(TfwLogWriter *writer, TfwLogEventType event_type,
+		   TfwEventParams params, const TfwAddr *addr,
+		   unsigned short local_port, bool has_body)
 {
-	u64 *dropped = this_cpu_ptr(&mmap_log_dropped), dropped_tmp = 0;
 	TfwBinLogEvent *event;
-	unsigned int room_size;
-	char *data, *p;
 	struct timespec64 ts;
-	va_list args;
 	int r;
 
-	room_size = tfw_mmap_buffer_get_room(mmap_buffer, &data);
-	if (room_size < sizeof(TfwBinLogEvent))
-		goto drop;
+	r = tfw_log_init_writer(writer);
+	if (unlikely(r))
+		return r;
 
-	room_size -= sizeof(TfwBinLogEvent);
-
-	event = (TfwBinLogEvent *)data;
-	p = data + sizeof(TfwBinLogEvent);
-
+	event = (TfwBinLogEvent *)writer->start;
 	tfw_current_timestamp_ts64(&ts);
 	event->timestamp = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 	event->type = params.type;
@@ -597,64 +553,156 @@ _log_security_event(TfwLogEventType event_type, TfwEventParams params,
 	event->fields = params.fields_max;
 
 	/* Client address */
-	r = tfw_log_write_ipv6(&p, addr->sin6_addr, &room_size);
+	r = tfw_log_write_ipv6(writer, addr->sin6_addr);
 	if (unlikely(r))
-		goto drop;
+		return r;
 
 	/* Client port */
-	r = tfw_log_write_ushort(&p, ntohs(addr->sin6_port), &room_size);
+	r = tfw_log_write_ushort(writer, ntohs(addr->sin6_port));
 	if (unlikely(r))
-		goto drop;
+		return r;
 
 	/* Local port */
-	r = tfw_log_write_ushort(&p, ntohs(local_port), &room_size);
+	r = tfw_log_write_ushort(writer, ntohs(local_port));
 	if (unlikely(r))
-		goto drop;
+		return r;
 
 	/* Event type */
-	r = tfw_log_write_ushort(&p, event_type, &room_size);
+	r = tfw_log_write_ushort(writer, event_type);
 	if (unlikely(r))
-		goto drop;
+		return r;
 
-	if (!fmt) {
-		TFW_MMAP_LOG_FIELD_RESET(event, params.body_field);
-	} else {
-		/* Event body */
-		va_start(args, fmt);
-		r = tfw_log_vwrite_bin(&p, &room_size, fmt, args);
-		va_end(args);
-		if (r)
-			goto drop;
-	}
+	/* Event body */
+	if (has_body)
+		return tfw_log_write_bin_begin(writer);
+	TFW_MMAP_LOG_FIELD_RESET(event, params.body_field);
+
+	return 0;
+}
+
+static __must_check int
+log_security_finish(TfwLogWriter *writer, TfwEventParams params, bool ip_block)
+{
+	u64 *dropped = this_cpu_ptr(&mmap_log_dropped), dropped_tmp = 0;
+	TfwBinLogEvent *event = (TfwBinLogEvent *)writer->start;
+	int r;
+
+	tfw_log_write_bin_end(writer);
 
 	/* IP block */
-	r = tfw_log_write_uchar(&p, ip_block, &room_size);
+	r = tfw_log_write_uchar(writer, ip_block);
 	if (unlikely(r))
-		goto drop;
+		return r;
 
 	/* Dropped events */
 	if (*dropped) {
-		r = tfw_log_write_ulong(&p, *dropped, &room_size);
+		r = tfw_log_write_ulong(writer, *dropped);
 		if (unlikely(r))
-			goto drop;
+			return r;
 		/* Save dropped to restore if commit failed. */
 		dropped_tmp = *dropped;
 		*dropped = 0;
 	} else {
 		TFW_MMAP_LOG_FIELD_RESET(event, params.dropped_field);
 	}
-
-	if (tfw_mmap_buffer_commit(mmap_buffer, p - data) != 0) {
-		T_DBG("Incorrect data size at commit: %ld", p - data);
+	r = tfw_mmap_buffer_commit(mmap_buffer, writer->p - writer->start);
+	if (unlikely(r)) {
+		T_DBG("Incorrect data size at commit: %ld",
+		      writer->p - writer->start);
 		*dropped = dropped_tmp;
-		goto drop;
 	}
 
-	return;
-
-drop:
-	++*dropped;
+	return r;
 }
+
+/*
+ * Use for DEFINE_EVENT()'s assign argument to specify which payload values
+ * to log, e.g. EV_ASSIGN(EV_LONG(value), EV_LONG(limit)). Choose an EV_* writer
+ * for each value's type and keep the values in the text format's order.
+ */
+#define EV_ASSIGN(...) ((void)(__VA_ARGS__))
+
+/*
+ * Use inside DEFINE_EVENT() to declare the names and C types of the extra
+ * arguments the caller supplies when logging an event. For example,
+ * EV_PROTO(long value, long limit) declares two long arguments. `value` and
+ * `limit` can then be used by the EV_* writers inside EV_ASSIGN().
+ */
+#define EV_PROTO(...) __VA_ARGS__
+
+/*
+ * __EV_WRITE() jumps to the containing function's dropped label on failure,
+ * skipping all later assignments and argument expressions.
+ */
+#define __EV_WRITE(call) ({						\
+	if (unlikely(call))						\
+		goto dropped;						\
+})
+
+#define EV_LONG(value)							\
+	__EV_WRITE(tfw_log_write_long(&_writer, (value)))
+#define EV_ULONG(value)							\
+	__EV_WRITE(tfw_log_write_ulong(&_writer, (value)))
+#define EV_INT(value)							\
+	__EV_WRITE(tfw_log_write_int(&_writer, (value)))
+#define EV_UINT(value)							\
+	__EV_WRITE(tfw_log_write_uint(&_writer, (value)))
+#define EV_CHAR(value)							\
+	__EV_WRITE(tfw_log_write_uchar(&_writer, (value)))
+#define EV_STR(str, size)						\
+	__EV_WRITE(tfw_log_write_str_as_bin(&_writer, (str), (size)))
+
+#define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
+void									\
+name##_log(TfwEventParams _params, const TfwAddr *_addr,		\
+	   unsigned short _port, bool _ip_block, proto)			\
+{									\
+	/* Used by EV_* writers. */					\
+	TfwLogWriter _writer = {};					\
+	int r;								\
+									\
+	r = log_security_begin(&_writer, name, _params, _addr,		\
+			       _port, true);				\
+	if (unlikely(r))						\
+		goto dropped;						\
+	assign;								\
+	r = log_security_finish(&_writer, _params, _ip_block);		\
+	if (unlikely(r))						\
+		goto dropped;						\
+	return;								\
+dropped:								\
+	this_cpu_inc(mmap_log_dropped);					\
+}
+
+#define DEFINE_EVENT_NO_PARAMS(name, text_str, description)		\
+void									\
+name##_log(TfwEventParams params, const TfwAddr *addr,			\
+	   unsigned short local_port, bool ip_block)			\
+{									\
+	TfwLogWriter writer = {};					\
+	int r;								\
+									\
+	r = log_security_begin(&writer, name, params, addr,		\
+			       local_port, false);			\
+	if (unlikely(r))						\
+		goto dropped;						\
+	r = log_security_finish(&writer, params, ip_block);		\
+	if (unlikely(r))						\
+		goto dropped;						\
+	return;								\
+dropped:								\
+	this_cpu_inc(mmap_log_dropped);					\
+}
+#include "event_types.h"
+#undef DEFINE_EVENT
+#undef DEFINE_EVENT_NO_PARAMS
+#undef EV_PROTO
+#undef EV_LONG
+#undef EV_ULONG
+#undef EV_INT
+#undef EV_UINT
+#undef EV_CHAR
+#undef EV_STR
 
 static void
 do_access_log_req_dmesg(TfwHttpReq *req, int resp_status,

@@ -1631,8 +1631,9 @@ __FSM_STATE(RGen_HdrOtherV) {						\
 
 #define WARN_BODY_ATTACK(sk, msg_type, attack_type)				\
 do {										\
-	log_web_attack_event(TFW_LOG_EVENT_BODY_ATTACK, sk, false, msg_type,	\
-			     attack_type);					\
+	log_web_attack_event(TFW_LOG_EVENT_BODY_ATTACK, sk, false,		\
+			     (int)sizeof(msg_type) - 1, msg_type,		\
+			     (int)sizeof(attack_type) - 1, attack_type);	\
 	if (access_log_dmesg_enabled())						\
 		T_WARN("Transfer-Encoding chunked and Content-Length in same"   \
 		       " %s considered as attempt to %s attack.\n", msg_type,   \

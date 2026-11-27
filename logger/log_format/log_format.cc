@@ -33,7 +33,7 @@
 constexpr auto make_log_formats() {
 	std::array<const char *, TFW_LOG_EVENT_MAX> arr{};
 
-#define DEFINE_EVENT(name, bin_fmt, text_fmt, description)		\
+#define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
 	arr[TfwLogEventType::name] = text_fmt;
 #define DEFINE_EVENT_NO_PARAMS(name, text_str, description)	\
 	arr[TfwLogEventType::name] = text_str;
@@ -48,6 +48,118 @@ constexpr auto event_formats = make_log_formats();
 constexpr size_t MAX_BUF_SIZE = TFW_EVENT_LOG_MAX_BIN_LEN * 2;
 
 namespace {
+
+enum format_type {
+	FORMAT_TYPE_NONE, /* Unknown type */
+	FORMAT_TYPE_INVALID,
+	FORMAT_TYPE_PRECISION,
+	FORMAT_TYPE_CHAR,
+	FORMAT_TYPE_STR,
+	FORMAT_TYPE_ULONG,
+	FORMAT_TYPE_LONG,
+	FORMAT_TYPE_UBYTE,
+	FORMAT_TYPE_BYTE,
+	FORMAT_TYPE_USHORT,
+	FORMAT_TYPE_SHORT,
+	FORMAT_TYPE_UINT,
+	FORMAT_TYPE_INT,
+};
+
+/**
+ * c, i, d, u.
+ * s
+ * l, h, hh.
+ */
+static inline int
+format_decode(const char *fmt, unsigned char *type, int *precision)
+{
+#define SIGN	1		/* unsigned/signed, must be 1 */
+
+	const char *start = fmt;
+	char qualifier = 0;
+	int spec_sign = 0;
+
+	/* we finished early by reading the precision */
+	if (*type == FORMAT_TYPE_PRECISION) {
+		if (*precision < 0)
+			*precision = 0;
+
+		*type = FORMAT_TYPE_NONE;
+		goto format;
+	}
+
+	/* By default */
+	*type = FORMAT_TYPE_NONE;
+
+	for (; *fmt ; ++fmt) {
+		if (*fmt == '%')
+			break;
+	}
+
+	/* Return the current non-format string */
+	if (fmt != start || !*fmt)
+		return fmt - start;
+
+	++fmt;
+
+	if (*fmt == '.') {
+		++fmt;
+		if (*fmt == '*') {
+			/* it's the next argument */
+			*type = FORMAT_TYPE_PRECISION;
+			return ++fmt - start;
+		}
+	}
+
+	*precision = -1;
+	/* get the conversion qualifier */
+	if (*fmt == 'h' || *fmt == 'l') {
+		qualifier = *fmt++;
+		if (qualifier == *fmt && *fmt == 'h') {
+			qualifier = 'H';
+			++fmt;
+		}
+	}
+
+format:
+	switch (*fmt) {
+	case 'c':
+		*type = FORMAT_TYPE_CHAR;
+		return ++fmt - start;
+
+	case 's':
+		*type = FORMAT_TYPE_STR;
+		return ++fmt - start;
+
+	/* integer number formats - "break" */
+	case 'd':
+	case 'i':
+		spec_sign = SIGN;
+		break;
+	case 'u':
+		break;
+	default:
+		*type = FORMAT_TYPE_INVALID;
+		return fmt - start;
+	}
+
+	if (qualifier == 'l') {
+		*type = FORMAT_TYPE_ULONG + spec_sign;
+	}
+	else if (qualifier == 'H') {
+		*type = FORMAT_TYPE_UBYTE + spec_sign;
+	}
+	else if (qualifier == 'h') {
+		*type = FORMAT_TYPE_USHORT + spec_sign;
+	}
+	else {
+		*type = FORMAT_TYPE_UINT + spec_sign;
+	}
+
+	return ++fmt - start;
+
+#undef SIGN
+}
 
 template<typename T> bool
 move_num_arg_to_buf(std::span<char> &args, std::span<char> &buf)

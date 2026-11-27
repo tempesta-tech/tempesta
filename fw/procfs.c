@@ -373,7 +373,7 @@ typedef struct {
 } TfwLogEventInfo;
 
 static const TfwLogEventInfo tfw_log_events[] = {
-#define DEFINE_EVENT(name, bin_fmt, text_fmt, description) \
+#define DEFINE_EVENT(name, proto, assign, text_fmt, description) \
 	{ #name, description, name },
 #define DEFINE_EVENT_NO_PARAMS(name, text_str, description) \
 	{ #name, description, name },
