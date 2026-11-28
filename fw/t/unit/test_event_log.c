@@ -54,7 +54,7 @@ TEST(event_log, write_read_buffer)
 	if (!buff)
 		return;
 
-	if (tfw_log_write_bin_begin(&_writer))
+	if (tfw_log_write_varlen_begin(&_writer))
 		goto dropped;
 	EV_ASSIGN(
 		__EV_WRITE(tfw_log_write_long(&_writer, event._long)),
@@ -67,9 +67,9 @@ TEST(event_log, write_read_buffer)
 		__EV_WRITE(tfw_log_write_uchar(&_writer, event._ubyte)),
 		__EV_WRITE(tfw_log_write_uchar(&_writer, event._char)),
 		__EV_WRITE(tfw_log_write_uchar(&_writer, event._char_fill)),
-		__EV_WRITE(tfw_log_write_str_as_bin(&_writer, str,
-						    sizeof(str))));
-	tfw_log_write_bin_end(&_writer);
+		__EV_WRITE(tfw_log_write_str_as_varlen(&_writer, str,
+						       sizeof(str))));
+	tfw_log_write_varlen_end(&_writer);
 
 	EXPECT_EQ(*(TfwLogFieldLen *)buff,
 		  sizeof(event) + sizeof(TfwLogFieldLen) + sizeof(str));
@@ -111,16 +111,16 @@ TEST(event_log, body_bounds)
 	for (capacity = 0; capacity <= exact; ++capacity) {
 		memset(buff, 0x5a, sizeof(buff));
 		_writer = (TfwLogWriter){ .p = buff, .room = capacity };
-		error = tfw_log_write_bin_begin(&_writer);
+		error = tfw_log_write_varlen_begin(&_writer);
 		EXPECT_EQ(error,
 			  capacity < sizeof(TfwLogFieldLen) ? -ENOSPC : 0);
 		if (error)
 			goto dropped;
 		EV_ASSIGN(
 			__EV_WRITE((error = tfw_log_write_long(&_writer, -1L))),
-			__EV_WRITE((error = tfw_log_write_str_as_bin(
+			__EV_WRITE((error = tfw_log_write_str_as_varlen(
 						&_writer, str, sizeof(str)))));
-		tfw_log_write_bin_end(&_writer);
+		tfw_log_write_varlen_end(&_writer);
 dropped:
 		EXPECT_EQ(error, capacity < exact ? -ENOSPC : 0);
 		for (j = capacity; j < sizeof(buff); ++j)
@@ -129,25 +129,26 @@ dropped:
 	EXPECT_ZERO(memcmp(buff + exact - sizeof(str), str, sizeof(str)));
 
 	_writer = (TfwLogWriter){ .p = buff, .room = sizeof(buff) };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
-	EXPECT_OK(tfw_log_write_str_as_bin(&_writer, str, 0));
-	tfw_log_write_bin_end(&_writer);
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
+	EXPECT_OK(tfw_log_write_str_as_varlen(&_writer, str, 0));
+	tfw_log_write_varlen_end(&_writer);
 	EXPECT_EQ(*(TfwLogFieldLen *)buff, sizeof(TfwLogFieldLen));
 	EXPECT_EQ(*(TfwLogFieldLen *)(buff + sizeof(TfwLogFieldLen)), 0);
 
 	_writer = (TfwLogWriter){ .p = buff, .room = sizeof(buff) };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
-	EXPECT_EQ(tfw_log_write_str_as_bin(&_writer, NULL, 0), -EINVAL);
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
+	EXPECT_EQ(tfw_log_write_str_as_varlen(&_writer, NULL, 0), -EINVAL);
 	EXPECT_EQ(_writer.p, buff + sizeof(TfwLogFieldLen));
 	EXPECT_EQ(_writer.room, sizeof(buff) - sizeof(TfwLogFieldLen));
 
 	_writer = (TfwLogWriter){ .p = buff, .room = sizeof(buff) };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
-	EXPECT_EQ(tfw_log_write_str_as_bin(&_writer, NULL, 1), -EINVAL);
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
+	EXPECT_EQ(tfw_log_write_str_as_varlen(&_writer, NULL, 1), -EINVAL);
 	_writer = (TfwLogWriter){ .p = buff, .room = sizeof(buff) };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
-	EXPECT_EQ(tfw_log_write_str_as_bin(&_writer, str,
-					 TFW_EVENT_LOG_MAX_BIN_LEN), -EINVAL);
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
+	EXPECT_EQ(tfw_log_write_str_as_varlen(&_writer, str,
+					      TFW_EVENT_LOG_MAX_BIN_LEN),
+		  -EINVAL);
 }
 
 /*
@@ -169,7 +170,7 @@ TEST(event_log, first_error)
 			.room = mode ? sizeof(buff) : sizeof(TfwLogFieldLen)
 		};
 		evaluated = 0;
-		error = tfw_log_write_bin_begin(&_writer);
+		error = tfw_log_write_varlen_begin(&_writer);
 		EXPECT_OK(error);
 		if (error)
 			goto dropped;
@@ -177,11 +178,11 @@ TEST(event_log, first_error)
 			EV_ASSIGN(
 				__EV_WRITE((error =
 					tfw_log_write_long(&_writer, 1L))),
-				__EV_WRITE((error = tfw_log_write_str_as_bin(
+				__EV_WRITE((error = tfw_log_write_str_as_varlen(
 						&_writer, NULL, ++evaluated - 2))));
 		} else {
 			EV_ASSIGN(
-				__EV_WRITE((error = tfw_log_write_str_as_bin(
+				__EV_WRITE((error = tfw_log_write_str_as_varlen(
 						&_writer, NULL, -1))),
 				++evaluated,
 				__EV_WRITE((error = tfw_log_write_long(
@@ -218,10 +219,10 @@ TEST(event_log, body_length_limit)
 	memset(str, 'x', TFW_EVENT_LOG_MAX_BIN_LEN);
 	memset(buff, 0x5a, size);
 	_writer = (TfwLogWriter){ .p = buff, .room = size };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
 	EXPECT_OK(tfw_log_write_long(&_writer, -1L));
-	EXPECT_OK(tfw_log_write_str_as_bin(&_writer, str, max_str));
-	tfw_log_write_bin_end(&_writer);
+	EXPECT_OK(tfw_log_write_str_as_varlen(&_writer, str, max_str));
+	tfw_log_write_varlen_end(&_writer);
 	EXPECT_EQ(*(TfwLogFieldLen *)buff, TFW_EVENT_LOG_MAX_BIN_LEN);
 	EXPECT_EQ(_writer.room, 64);
 	EXPECT_EQ(_writer.p - buff,
@@ -229,15 +230,15 @@ TEST(event_log, body_length_limit)
 	EXPECT_EQ(*_writer.p, 0x5a);
 
 	_writer = (TfwLogWriter){ .p = buff, .room = size };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
 	EXPECT_OK(tfw_log_write_long(&_writer, -1L));
-	EXPECT_EQ(tfw_log_write_str_as_bin(&_writer, str, max_str + 1),
+	EXPECT_EQ(tfw_log_write_str_as_varlen(&_writer, str, max_str + 1),
 		  -ENOSPC);
 
 	_writer = (TfwLogWriter){ .p = buff, .room = size };
-	EXPECT_OK(tfw_log_write_bin_begin(&_writer));
-	EXPECT_OK(tfw_log_write_str_as_bin(&_writer, str, 40000));
-	EXPECT_EQ(tfw_log_write_str_as_bin(&_writer, str, 40000), -ENOSPC);
+	EXPECT_OK(tfw_log_write_varlen_begin(&_writer));
+	EXPECT_OK(tfw_log_write_str_as_varlen(&_writer, str, 40000));
+	EXPECT_EQ(tfw_log_write_str_as_varlen(&_writer, str, 40000), -ENOSPC);
 out:
 	kfree(buff);
 	kfree(str);
@@ -262,7 +263,7 @@ TEST(event_log, write_errors)
 } while (0)
 
 	memset(buff, 0x5a, sizeof(buff));
-	CHECK_WRITE_ERROR(tfw_log_write_bin_begin(&writer), -ENOSPC);
+	CHECK_WRITE_ERROR(tfw_log_write_varlen_begin(&writer), -ENOSPC);
 	CHECK_WRITE_ERROR(tfw_log_write_uchar(&writer, 1), -ENOSPC);
 	CHECK_WRITE_ERROR(tfw_log_write_ushort(&writer, 1), -ENOSPC);
 	CHECK_WRITE_ERROR(tfw_log_write_uint(&writer, 1), -ENOSPC);
@@ -272,13 +273,19 @@ TEST(event_log, write_errors)
 	CHECK_WRITE_ERROR(tfw_log_write_ipv6(&writer, addr), -ENOSPC);
 	CHECK_WRITE_ERROR(tfw_log_write_tft_as_ulong(&writer, tft), -ENOSPC);
 	CHECK_WRITE_ERROR(tfw_log_write_tfh_as_ulong(&writer, tfh), -ENOSPC);
-	CHECK_WRITE_ERROR(tfw_log_write_bin(&writer, "x", 1), -ENOSPC);
-	CHECK_WRITE_ERROR(tfw_log_write_tfwstr_as_bin(&writer, &str), -ENOSPC);
-	CHECK_WRITE_ERROR(tfw_log_write_str_as_bin(&writer, "x", 1), -ENOSPC);
-	CHECK_WRITE_ERROR(tfw_log_write_str_as_bin(&writer, NULL, 1), -EINVAL);
-	CHECK_WRITE_ERROR(tfw_log_write_str_as_bin(&writer, "x", -1), -EINVAL);
-	CHECK_WRITE_ERROR(tfw_log_write_str_as_bin(&writer, "x",
-					   TFW_EVENT_LOG_MAX_BIN_LEN), -EINVAL);
+	CHECK_WRITE_ERROR(tfw_log_write_varlen(&writer, "x", 1), -ENOSPC);
+	CHECK_WRITE_ERROR(tfw_log_write_tfwstr_as_varlen(&writer, &str),
+			  -ENOSPC);
+	CHECK_WRITE_ERROR(tfw_log_write_str_as_varlen(&writer, "x", 1),
+			  -ENOSPC);
+	CHECK_WRITE_ERROR(tfw_log_write_str_as_varlen(&writer, NULL, 1),
+			  -EINVAL);
+	CHECK_WRITE_ERROR(tfw_log_write_str_as_varlen(&writer, "x", -1),
+			  -EINVAL);
+	CHECK_WRITE_ERROR(
+		tfw_log_write_str_as_varlen(&writer, "x",
+					   TFW_EVENT_LOG_MAX_BIN_LEN),
+		-EINVAL);
 	for (i = 0; i < sizeof(buff); ++i)
 		EXPECT_EQ(buff[i], 0x5a);
 #undef CHECK_WRITE_ERROR

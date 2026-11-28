@@ -271,24 +271,32 @@ typedef struct {
 } TfwLogWriter;
 
 /**
- * The set of fnctions to write data into the buffer.
+ * Helpers for writing fixed-size and variable-length log fields.
  *
- * There are two groups of types: fixed-size and dynamic-size.
- * Fixed-size types are copied directly into the buffer in the order defined
+ * Fixed-size fields are copied directly into the buffer in the order defined
  * by the record structure.
- * Dynamic-size types consist of two parts: a 16-bit length field and a body
- * with a maximum length of 16 bits. The length is written first, followed by
- * the body.
+ * Variable-length (varlen) fields store the payload size as a 16-bit prefix,
+ * followed by the payload itself. Payloads are limited to
+ * TFW_EVENT_LOG_MAX_BIN_LEN bytes.
+ *
  * The helpers update the writer's position and remaining room, returning
  * errors to the caller. Callers must stop writing after the first error.
  *
  * To write into the buffer fixed-size type use pre-defined helpers
  * tfw_log_write_(typename), or if necessary define the new one using
- * DEFINE_TYPED_LOG_WRITE/DEFINE_TYPED_LOG_WRITE_ALIAS macros. For dynamic-size
- * type such as string use tfw_log_write_bin() and tfw_log_write_tfwstr_as_bin()
- * for TfwStr. Each serialized type MUST have its own helper function. The
- * helper does not enforce the argument's exact type at compile time but its
- * type-specific name documents the serialization schema at each call site.
+ * DEFINE_TYPED_LOG_WRITE/DEFINE_TYPED_LOG_WRITE_ALIAS macros.
+ *
+ * tfw_log_write_varlen() - for contiguous byte buffers.
+ * tfw_log_write_str_as_varlen() - for strings with explicit lengths.
+ * tfw_log_write_tfwstr_as_varlen() - for TfwStr strings.
+ *
+ * To assemble an event body from multiple fields, call
+ * tfw_log_write_varlen_begin() before writing them and
+ * tfw_log_write_varlen_end() after the last successful write.
+ *
+ * Each serialized type MUST have its own helper function. Helpers do not
+ * enforce the argument's exact type at compile time, but their type-specific
+ * names document the serialization schema at each call site.
  *
  * Some types may have a different type from defined bu the record, for instance,
  * struct TlsTft is a struct with few fileds, but defined as unsigned long by the
@@ -330,7 +338,7 @@ tfw_log_write_##name(TfwLogWriter *writer, type val)				\
 }
 
 static inline __must_check int
-tfw_log_write_bin(TfwLogWriter *writer, const void *data, size_t size)
+tfw_log_write_varlen(TfwLogWriter *writer, const void *data, size_t size)
 {
 	TfwLogFieldLen data_len = min_t(size_t, size,
 					TFW_EVENT_LOG_MAX_BIN_LEN);
@@ -339,7 +347,7 @@ tfw_log_write_bin(TfwLogWriter *writer, const void *data, size_t size)
 	if (unlikely(writer->room < total_len))
 		return -ENOSPC;
 
-	/* Write size of the data. */
+	/* Write the payload length before the variable-length data. */
 	*(TfwLogFieldLen *)writer->p = data_len;
 	writer->p += sizeof(data_len);
 
@@ -351,7 +359,7 @@ tfw_log_write_bin(TfwLogWriter *writer, const void *data, size_t size)
 }
 
 static inline __must_check int
-tfw_log_write_tfwstr_as_bin(TfwLogWriter *writer, const TfwStr *str)
+tfw_log_write_tfwstr_as_varlen(TfwLogWriter *writer, const TfwStr *str)
 {
 	const TfwStr *c, *end;
 	TfwLogFieldLen len = min_t(size_t, str->len, TFW_EVENT_LOG_MAX_BIN_LEN);
@@ -359,7 +367,7 @@ tfw_log_write_tfwstr_as_bin(TfwLogWriter *writer, const TfwStr *str)
 	if (unlikely(writer->room < len + sizeof(len)))
 		return -ENOSPC;
 
-	/* Write size of the data. */
+	/* Write the payload length before the variable-length data. */
 	*(TfwLogFieldLen *)writer->p = len;
 	writer->p += sizeof(len);
 	writer->room -= sizeof(len);
@@ -377,7 +385,7 @@ tfw_log_write_tfwstr_as_bin(TfwLogWriter *writer, const TfwStr *str)
 }
 
 static inline __must_check int
-tfw_log_write_str_as_bin(TfwLogWriter *writer, const char *str, int size)
+tfw_log_write_str_as_varlen(TfwLogWriter *writer, const char *str, int size)
 {
 	if (unlikely(size < 0 || !str))
 		return -EINVAL;
@@ -385,11 +393,11 @@ tfw_log_write_str_as_bin(TfwLogWriter *writer, const char *str, int size)
 	if (size > (int)(TFW_EVENT_LOG_MAX_BIN_LEN - sizeof(TfwLogFieldLen)))
 		return -EINVAL;
 
-	return tfw_log_write_bin(writer, str, size);
+	return tfw_log_write_varlen(writer, str, size);
 }
 
 static inline __must_check int
-tfw_log_write_bin_begin(TfwLogWriter *writer)
+tfw_log_write_varlen_begin(TfwLogWriter *writer)
 {
 	if (unlikely(writer->room < sizeof(TfwLogFieldLen)))
 		return -ENOSPC;
@@ -397,7 +405,7 @@ tfw_log_write_bin_begin(TfwLogWriter *writer)
 	writer->body = writer->p;
 	writer->p += sizeof(TfwLogFieldLen);
 	writer->room -= sizeof(TfwLogFieldLen);
-	/* Cap the whole body, including every string's length prefix. */
+	/* Cap the variable-length body, including nested fields' prefixes. */
 	if (writer->room > TFW_EVENT_LOG_MAX_BIN_LEN) {
 		writer->tail_room = writer->room - TFW_EVENT_LOG_MAX_BIN_LEN;
 		writer->room = TFW_EVENT_LOG_MAX_BIN_LEN;
@@ -407,7 +415,7 @@ tfw_log_write_bin_begin(TfwLogWriter *writer)
 }
 
 static void
-tfw_log_write_bin_end(TfwLogWriter *writer)
+tfw_log_write_varlen_end(TfwLogWriter *writer)
 {
 	if (!writer->body)
 		return;
@@ -479,24 +487,24 @@ do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
 		goto drop;
 
 	if (req->vhost && req->vhost->name.len) {
-		if (tfw_log_write_bin(&writer, req->vhost->name.data,
-				      req->vhost->name.len))
+		if (tfw_log_write_varlen(&writer, req->vhost->name.data,
+					 req->vhost->name.len))
 			goto drop;
 	} else {
 		TFW_MMAP_LOG_FIELD_RESET(event, TFW_MMAP_LOG_VHOST);
 	}
 
-	if (tfw_log_write_tfwstr_as_bin(&writer, &req->uri_path))
+	if (tfw_log_write_tfwstr_as_varlen(&writer, &req->uri_path))
 		goto drop;
 
 	referer = get_http_header_value(req->version,
 					req->h_tbl->tbl + TFW_HTTP_HDR_REFERER);
-	if (tfw_log_write_tfwstr_as_bin(&writer, &referer))
+	if (tfw_log_write_tfwstr_as_varlen(&writer, &referer))
 		goto drop;
 
 	ua = get_http_header_value(req->version,
 				   req->h_tbl->tbl + TFW_HTTP_HDR_USER_AGENT);
-	if (tfw_log_write_tfwstr_as_bin(&writer, &ua))
+	if (tfw_log_write_tfwstr_as_varlen(&writer, &ua))
 		goto drop;
 
 	if (tls_tft) {
@@ -574,7 +582,7 @@ log_security_begin(TfwLogWriter *writer, TfwLogEventType event_type,
 
 	/* Event body */
 	if (has_body)
-		return tfw_log_write_bin_begin(writer);
+		return tfw_log_write_varlen_begin(writer);
 	TFW_MMAP_LOG_FIELD_RESET(event, params.body_field);
 
 	return 0;
@@ -587,7 +595,7 @@ log_security_finish(TfwLogWriter *writer, TfwEventParams params, bool ip_block)
 	TfwBinLogEvent *event = (TfwBinLogEvent *)writer->start;
 	int r;
 
-	tfw_log_write_bin_end(writer);
+	tfw_log_write_varlen_end(writer);
 
 	/* IP block */
 	r = tfw_log_write_uchar(writer, ip_block);
@@ -650,7 +658,7 @@ log_security_finish(TfwLogWriter *writer, TfwEventParams params, bool ip_block)
 #define EV_CHAR(value)							\
 	__EV_WRITE(tfw_log_write_uchar(&_writer, (value)))
 #define EV_STR(str, size)						\
-	__EV_WRITE(tfw_log_write_str_as_bin(&_writer, (str), (size)))
+	__EV_WRITE(tfw_log_write_str_as_varlen(&_writer, (str), (size)))
 
 #define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
 void									\
