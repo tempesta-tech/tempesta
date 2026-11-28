@@ -42,8 +42,10 @@
 extern int access_log_type;
 
 typedef enum {
-#define DEFINE_EVENT(name, proto, assign, text_fmt, description) name,
-#define DEFINE_EVENT_NO_PARAMS(name, text_str, description) name,
+#define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
+	name,
+#define DEFINE_EVENT_NO_PARAMS(name, text_str, description)		\
+	name,
 	TFW_LOG_EVENT_INVALID = 0,
 #include "event_types.h"
 	TFW_LOG_EVENT_MAX
@@ -64,7 +66,6 @@ typedef struct {
 #define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
 	void name##_log(TfwEventParams params, const TfwAddr *addr,	\
 			unsigned short local_port, bool ip_block, proto);
-
 #define DEFINE_EVENT_NO_PARAMS(name, text_str, description)		\
 	void name##_log(TfwEventParams params, const TfwAddr *addr,	\
 			unsigned short local_port, bool ip_block);
