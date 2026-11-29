@@ -216,13 +216,12 @@ DEFINE_EVENT(TFW_LOG_EVENT_STICKY_MAX_MISSES_EXCEEDED,
 	     EV_ASSIGN(EV_LONG(value), EV_LONG(limit)),
 	     "frang: sticky cookie max rmisses exceeded: %ld (lim=%ld)",
 	     "Sticky cookie redirect miss limit exceeded")
-DEFINE_EVENT(TFW_LOG_EVENT_BODY_ATTACK,
-	     EV_PROTO(int first_size, const char *first,
-		      int second_size, const char *second),
-	     EV_ASSIGN(EV_STR(first, first_size), EV_STR(second, second_size)),
-	     "parser: Transfer-Encoding chunked and Content-Length in same" \
-	     " %.*s considered as attempt to %.*s attack.",
-	     "Conflicting Transfer-Encoding and Content-Length headers")
+DEFINE_EVENT_NO_PARAMS(TFW_LOG_EVENT_REQUEST_SMUGGLING,
+		       "parser: Transfer-Encoding chunked and Content-Length in same request considered as attempt to Request smuggling attack.",
+		       "Conflicting Transfer-Encoding and Content-Length in a request")
+DEFINE_EVENT_NO_PARAMS(TFW_LOG_EVENT_RESPONSE_SPLITTING,
+		       "parser: Transfer-Encoding chunked and Content-Length in same response considered as attempt to Response splitting attack.",
+		       "Conflicting Transfer-Encoding and Content-Length in a response")
 DEFINE_EVENT(TFW_LOG_EVENT_BAD_STICKY_COOKIE_HMAC,
 	     EV_PROTO(unsigned char value, int pos, unsigned long ts,
 		      int size, const char *str),

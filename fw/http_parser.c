@@ -1629,24 +1629,24 @@ __FSM_STATE(RGen_HdrOtherV) {						\
 	__FSM_MOVE_nofixup_n(RGen_EoL, __fsm_sz);			\
 }
 
-#define WARN_BODY_ATTACK(sk, msg_type, attack_type)				\
-do {										\
-	log_web_attack_event(TFW_LOG_EVENT_BODY_ATTACK, sk, false,		\
-			     (int)sizeof(msg_type) - 1, msg_type,		\
-			     (int)sizeof(attack_type) - 1, attack_type);	\
-	if (access_log_dmesg_enabled())						\
-		T_WARN("Transfer-Encoding chunked and Content-Length in same"   \
-		       " %s considered as attempt to %s attack.\n", msg_type,   \
-			attack_type);						\
+#define WARN_BODY_ATTACK(sk, event_type, msg_type, attack_type)		\
+do {									\
+	log_web_attack_event(event_type, sk, false);			\
+	if (access_log_dmesg_enabled())					\
+		T_WARN("Transfer-Encoding chunked and Content-Length in same" \
+		       " %s considered as attempt to %s attack.\n", msg_type, \
+			attack_type);					\
 } while (0)
 
 #define DROP_REQUEST_SMUGGLING(sk) {					\
-	WARN_BODY_ATTACK(sk, "request", "Request smuggling");		\
+	WARN_BODY_ATTACK(sk, TFW_LOG_EVENT_REQUEST_SMUGGLING,		\
+			 "request", "Request smuggling");		\
 	FSM_EXIT(T_DROP);						\
 }
 
 #define DROP_RESPONSE_SPLITTING(sk) {					\
-	WARN_BODY_ATTACK(sk, "response", "Response splitting");		\
+	WARN_BODY_ATTACK(sk, TFW_LOG_EVENT_RESPONSE_SPLITTING,		\
+			 "response", "Response splitting");		\
 	FSM_EXIT(T_DROP); 						\
 }
 
