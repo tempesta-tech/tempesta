@@ -21,6 +21,7 @@
 #include <linux/seq_file.h>
 
 #include "apm.h"
+#include "event_log.h"
 #include "server.h"
 #include "procfs.h"
 #include "lib/fault_injection_alloc.h"

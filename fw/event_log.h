@@ -55,6 +55,8 @@ typedef enum {
 
 #ifdef __KERNEL__
 
+DECLARE_PER_CPU_ALIGNED(u64[TFW_LOG_EVENT_MAX], log_event_counters);
+
 typedef struct {
 	unsigned int type;
 	unsigned int fields_max;
@@ -230,7 +232,7 @@ access_log_dmesg_enabled(void)
 #define __log_event_if_enabled(event_type, log_type, field_prefix,	\
 			       sk, ip_block, ...)			\
 do {									\
-	tfw_inc_log_event_counter(event_type);				\
+	this_cpu_inc(log_event_counters[event_type]);			\
 	if (access_log_mmap_enabled()) {				\
 		TfwEventParams _tfw_params = {				\
 			.type = log_type,				\
