@@ -7809,9 +7809,12 @@ __tfw_upgrade_in_queue(TfwCliConn *cli_conn)
 	if (req_prev && test_bit(TFW_HTTP_B_UPGRADE_WEBSOCKET,
 				 req_prev->flags))
 	{
-		T_WARN_ADDR("Request dropped: Pipelined request received after "
-			    "UPGRADE request", &cli_conn->peer->addr,
-			    TFW_NO_PORT);
+		log_suspicious_event(TFW_LOG_EVENT_PIPELINED_REQ_AFTER_UPGRADE,
+				     cli_conn->sk, 0);
+		if (access_log_dmesg_enabled())
+			T_WARN_ADDR("Request dropped: Pipelined request "
+				    "received after UPGRADE request",
+				    &cli_conn->peer->addr, TFW_NO_PORT);
 		return T_BAD;
 	}
 

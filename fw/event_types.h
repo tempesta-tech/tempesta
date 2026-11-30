@@ -326,3 +326,12 @@ DEFINE_EVENT(TFW_LOG_EVENT_RESP_PROCESSING_ERROR,
 	     EV_ASSIGN(EV_INT(status)),
 	     "response dropped: processing error (status=%d)",
 	     "Response processing failed")
+DEFINE_EVENT(TFW_LOG_EVENT_PARSER_ERROR,
+	     EV_PROTO(int state_size, const char *state, unsigned int back,
+		      unsigned int value, int str_size, const char *str,
+		      unsigned int data_len, unsigned long offset),
+	     EV_ASSIGN(EV_STR(state, state_size), EV_UINT(back), EV_UINT(value),
+		       EV_STR(str, str_size), EV_UINT(data_len),
+		       EV_ULONG(offset)),
+	     "Parser error: state=%.*s input(-%u)=%u('%.*s') data_len=%u off=%lu",
+	     "HTTP parser rejected an invalid message")

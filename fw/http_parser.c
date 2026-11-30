@@ -165,10 +165,15 @@ do {									\
 do {									\
 	register unsigned int __p_o = min_t(unsigned int, 8, p - data);	\
 	register unsigned int __p_n = min_t(unsigned int, 48,		\
-					    data + len + __p_o - p);	\
-	T_WARN("Parser error: state=" #st " input(-%d)=%#x('%.*s')"	\
-	       " data_len=%u off=%lu\n",				\
-	       __p_o, (char)c, __p_n, p - __p_o, len, p - data);	\
+					    len - (p - data) + __p_o);	\
+	log_suspicious_event(TFW_LOG_EVENT_PARSER_ERROR,		\
+			     msg->conn ? msg->conn->sk : NULL,		\
+			     sizeof(#st) - 1, #st, __p_o, c, __p_n,	\
+			     (const char *)p - __p_o, len, p - data);	\
+	if (access_log_dmesg_enabled())					\
+		T_WARN("Parser error: state=" #st " input(-%u)=%#x('%.*s')" \
+		       " data_len=%u off=%lu\n",			\
+		       __p_o, c, __p_n, p - __p_o, len, p - data);	\
 	return T_DROP;							\
 } while (0)
 
