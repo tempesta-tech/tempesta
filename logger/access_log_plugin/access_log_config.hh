@@ -64,15 +64,18 @@ template <> struct fmt::formatter<AccessLogConfig> {
 					      " access_log_table_name: '{}',"
 					      " dos_log_table_name: '{}',"
 					      " web_attack_log_table_name: '{}',"
+					      " suspicious_log_table_name: '{}',"
 					      " user: '{}',"
 					      " max_events: {}}}";
 		return fmt::format_to(ctx.out(),
 				      msg_template,
 				      config.host,
 				      config.port,
+				      config.db_name,
 				      config.access_log_table_name,
 				      config.dos_log_table_name,
 				      config.web_attack_log_table_name,
+				      config.suspicious_log_table_name,
 				      config.user.value_or("<none>"),
 				      config.max_events);
 	}
