@@ -118,8 +118,8 @@ mmap_create_processor(const PluginConfigApi *config, unsigned cpu_id)
 		options.SetHost(cfg.host)
 		       .SetPort(cfg.port)
 		       .SetDefaultDatabase(cfg.db_name)
-		       .SetUser(*cfg.user)
-		       .SetPassword(*cfg.password);
+		       .SetUser(cfg.user.value_or("default"))
+		       .SetPassword(cfg.password.value_or(""));
 
 		auto factory = [opts = std::move(options)]() -> LazyInitClickhouse::Ptr {
 			return std::make_unique<ClickhouseWithReconnection>(opts);
