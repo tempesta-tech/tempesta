@@ -263,9 +263,10 @@ tfw_gfsm_register_fsm(int fsm_id, tfw_gfsm_handler_t handler)
 	return 0;
 }
 
-void
+bool
 tfw_filter_block_ip(const TfwClient *cli, long duration)
 {
+	return false;
 }
 
 TfwCfgSpec tfw_http_sess_specs[0];

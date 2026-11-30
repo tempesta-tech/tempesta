@@ -334,7 +334,7 @@ TEST(event_log, event_counters)
 			      ++payload_evaluated, 2L);
 		log_web_attack_event(TFW_LOG_EVENT_EMPTY_CT_HDR, NULL, false);
 		log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK,
-				     (++socket_evaluated, NULL));
+				     (++socket_evaluated, NULL), false);
 	}
 	EXPECT_ZERO(payload_evaluated);
 	EXPECT_ZERO(socket_evaluated);
@@ -374,7 +374,7 @@ TEST(event_log, event_counters)
 		  TFW_MMAP_LOG_ENABLE_ALL_FIELDS(TFW_WA_LOG_MAX) &
 		  ~((1 << TFW_WA_LOG_EVENT_BODY) | (1 << TFW_WA_LOG_DROPPED)));
 	head = buf->head;
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	event_size = buf->head - head;
 	EXPECT_GT(event_size, 0);
 	event = (TfwBinLogEvent *)(buf->data + head);
@@ -397,9 +397,9 @@ TEST(event_log, event_counters)
 
 	/* Count the event even if the buffer cannot fit the record. */
 	buf->head = size - 1;
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	buf->head = size - 1 - sizeof(TfwBinLogEvent);
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	EXPECT_EQ(
 		this_cpu_read(
 			log_event_counters[TFW_LOG_EVENT_SPLITTING_ATTACK]),
@@ -410,7 +410,7 @@ TEST(event_log, event_counters)
 	buf->head = 0;
 	buf->size = event_size + 1;
 	this_cpu_write(mmap_log_dropped, 0);
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	EXPECT_ZERO(buf->head);
 	EXPECT_EQ(this_cpu_read(mmap_log_dropped), 1);
 	EXPECT_EQ(
@@ -421,7 +421,7 @@ TEST(event_log, event_counters)
 	/* A failed commit preserves pending drops and counts this record once. */
 	buf->size = event_size + sizeof(u64) + 1;
 	this_cpu_write(mmap_log_dropped, 3);
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	EXPECT_ZERO(buf->head);
 	EXPECT_EQ(this_cpu_read(mmap_log_dropped), 4);
 
@@ -431,7 +431,8 @@ TEST(event_log, event_counters)
 	 */
 	buf->size = sizeof(TfwBinLogEvent) + sizeof(int) + sizeof(u8) + 2;
 	this_cpu_write(mmap_log_dropped, 0);
-	log_suspicious_event(TFW_LOG_EVENT_REQ_PARSE_INCONSISTENCY, NULL, 0);
+	log_suspicious_event(TFW_LOG_EVENT_REQ_PARSE_INCONSISTENCY, NULL,
+			     false, 0);
 	EXPECT_ZERO(buf->head);
 	EXPECT_EQ(this_cpu_read(mmap_log_dropped), 1);
 
@@ -450,7 +451,7 @@ TEST(event_log, event_counters)
 	buf->size = size;
 	this_cpu_write(mmap_log_dropped, 0);
 	access_log_type = ACCESS_LOG_MMAP | ACCESS_LOG_DMESG;
-	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL);
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, NULL, false);
 	EXPECT_GT(buf->head, 0);
 	EXPECT_EQ(
 		this_cpu_read(

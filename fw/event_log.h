@@ -264,9 +264,9 @@ do {									\
 	__log_event_if_enabled(event_type, TFW_MMAP_LOG_TYPE_WEB_ATTACK, \
 			       TFW_WA_LOG, sk, ip_block, ##__VA_ARGS__)
 
-#define log_suspicious_event(event_type, sk, ...)			\
+#define log_suspicious_event(event_type, sk, ip_block, ...)		\
 	__log_event_if_enabled(event_type, TFW_MMAP_LOG_TYPE_SUSPICIOUS, \
-			       TFW_SU_LOG, sk, false, ##__VA_ARGS__)
+			       TFW_SU_LOG, sk, ip_block, ##__VA_ARGS__)
 
 #endif
 
