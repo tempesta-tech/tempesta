@@ -18,6 +18,8 @@
  * Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  */
 
+#include <chrono>
+
 #include "../../libtus/error.hh"
 #include "../../fw/mmap_buffer.h"
 
@@ -46,7 +48,8 @@ public:
 				    std::string_view dos_log_table_name,
 				    std::string_view web_attack_log_table_name,
 				    std::string_view suspicious_log_table_name,
-				    size_t max_events);
+				    size_t max_events,
+				    std::chrono::milliseconds max_wait);
 	~AccessLogProcessor() override;
 
 public:
@@ -68,8 +71,10 @@ private:
 	WebAttackLogClickhouseDecorator web_attack_log_table_;
 	SuspiciousLogClickhouseDecorator suspicious_log_table_;
 
-	int				device_fd_;
-	TfwMmapBuffer			*buffer_;
-	std::shared_ptr<IClickhouse> 	client_;
-	size_t				size_;
+	int					device_fd_;
+	TfwMmapBuffer				*buffer_;
+	std::shared_ptr<IClickhouse> 		client_;
+	size_t					size_;
+	const std::chrono::milliseconds		max_wait_;
+	std::chrono::steady_clock::time_point	last_forced_flush_;
 };

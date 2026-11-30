@@ -19,6 +19,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -38,6 +39,7 @@ struct AccessLogConfig {
 	std::optional<std::string>	password;
 	// Events before forcing commit
 	size_t				max_events{1000};
+	std::chrono::milliseconds	max_wait{100};
 	std::string			json_str;
 
 	void parse_json(std::string json);
@@ -66,7 +68,8 @@ template <> struct fmt::formatter<AccessLogConfig> {
 					      " web_attack_log_table_name: '{}',"
 					      " suspicious_log_table_name: '{}',"
 					      " user: '{}',"
-					      " max_events: {}}}";
+					      " max_events: {},"
+					      " max_wait_ms: {}}}";
 		return fmt::format_to(ctx.out(),
 				      msg_template,
 				      config.host,
@@ -77,6 +80,7 @@ template <> struct fmt::formatter<AccessLogConfig> {
 				      config.web_attack_log_table_name,
 				      config.suspicious_log_table_name,
 				      config.user.value_or("<none>"),
-				      config.max_events);
+				      config.max_events,
+				      config.max_wait.count());
 	}
 };

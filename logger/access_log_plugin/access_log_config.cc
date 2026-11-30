@@ -68,6 +68,9 @@ AccessLogConfig::validate() const
 	if (max_events == 0)
 		throw std::runtime_error("max_events must be greater than 0");
 
+	if (max_wait <= std::chrono::milliseconds::zero())
+		throw std::runtime_error("max_wait_ms must be greater than 0");
+
 	cfg_utils::validate_table_name(access_log_table_name);
 	cfg_utils::validate_table_name(dos_log_table_name);
 	cfg_utils::validate_table_name(web_attack_log_table_name);
@@ -93,6 +96,10 @@ AccessLogConfig::parse_from_ptree(const boost::property_tree::ptree &tree)
 				      suspicious_log_table_name);
 
 	max_events = tree.get<size_t>("max_events", max_events);
+
+	if (const auto node = tree.get_child_optional("max_wait_ms"))
+		max_wait = std::chrono::milliseconds(
+			node->get_value<std::chrono::milliseconds::rep>());
 
 	if (const auto val = tree.get_optional<std::string>("user"))
 		user = *val;

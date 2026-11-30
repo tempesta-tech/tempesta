@@ -280,12 +280,15 @@ AccessLogProcessor::AccessLogProcessor(std::shared_ptr<IClickhouse> writer,
 				       std::string_view dos_log_table_name,
 				       std::string_view web_attack_log_table_name,
 				       std::string_view suspicious_log_table_name,
-				       size_t max_events)
+				       size_t max_events,
+				       std::chrono::milliseconds max_wait)
 	: access_log_table_(writer, access_log_table_name, max_events)
 	, security_dos_log_table_(writer, dos_log_table_name, max_events)
 	, web_attack_log_table_(writer, web_attack_log_table_name, max_events)
 	, suspicious_log_table_(writer, suspicious_log_table_name, max_events)
 	, device_fd_(device_fd)
+	, max_wait_(max_wait)
+	, last_forced_flush_(std::chrono::steady_clock::now())
 {
 	spdlog::debug("Creating AccessLogProcessor with device: {}", device_fd_);
 
@@ -452,6 +455,14 @@ int
 AccessLogProcessor::send(bool force) noexcept
 {
 	int err = 0;
+	const auto now = std::chrono::steady_clock::now();
+	const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+						     now - last_forced_flush_);
+
+	force = force || elapsed >= max_wait_;
+	/* Record attempts, including failures, to avoid forcing every busy poll. */
+	if (force)
+		last_forced_flush_ = now;
 
 	/*
 	 * Flush every table even if one of them fails: errors can be specific to
