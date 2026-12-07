@@ -1618,14 +1618,16 @@ EXPORT_SYMBOL(ss_listen);
  * Mostly copy-pasted from inet_getname() and inet6_getname().
  * All Tempesta internal operations are with IPv6 addresses only,
  * as with more scalable and backward compatible with IPv4.
+ *
+ * The caller must keep @sk referenced. TCP_CLOSE is valid when logging a
+ * backend response after the client disconnects.
  */
 void
 ss_getpeername(struct sock *sk, TfwAddr *addr)
 {
 	struct inet_sock *inet = inet_sk(sk);
 
-	if (unlikely(!inet->inet_dport
-		     || ((1 << sk->sk_state) & (TCPF_CLOSE | TCPF_SYN_SENT))))
+	if (unlikely(!inet->inet_dport || sk->sk_state == TCP_SYN_SENT))
 		T_WARN("%s: bad socket dport=%x state=%x\n", __func__,
 		       inet->inet_dport, sk->sk_state);
 
