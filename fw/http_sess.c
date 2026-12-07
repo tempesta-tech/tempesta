@@ -391,16 +391,8 @@ err:
 	return r;
 }
 
-#define sess_warn(event_type, sk, check, fmt, ...)			\
-do {									\
-	log_web_attack_event(event_type, sk, false, ##__VA_ARGS__);	\
-	if (access_log_dmesg_enabled()) {				\
-		TfwAddr addr;						\
-		ss_getpeername(sk, &addr);				\
-		T_WARN_MOD_ADDR(http_sess, check, &addr, TFW_NO_PORT,	\
-				fmt, ##__VA_ARGS__);			\
-	}								\
-} while (0)
+#define sess_warn(event_type, sk, ...)					\
+	log_web_attack_event(event_type, sk, false, ##__VA_ARGS__)
 
 /* The set of macros for parsing hex strings of following format:
  *
@@ -450,10 +442,7 @@ end_##f:								\
 				char buf[sizeof(hmac) * 2];		\
 				bin2hex(buf, hmac, sizeof(hmac));	\
 				sess_warn(TFW_LOG_EVENT_BAD_STICKY_COOKIE_HMAC, \
-					  sk, "bad received HMAC value",	\
-					  " %c(pos=%d),"			\
-					  " ts=%#lx orig_hmac=[%.*s]\n", \
-					  *tr, i, ts,			\
+					  sk, *tr, i, ts,		\
 					  (int)sizeof(hmac) * 2, buf);	\
 				r = TFW_HTTP_SESS_BAD_COOKIE;		\
 				goto end;				\
@@ -524,8 +513,7 @@ tfw_http_sticky_verify(TfwHttpReq *req, TfwStr *value, StickyVal *sv)
 
 	if (value->len != sizeof(StickyVal) * 2) {
 		sess_warn(TFW_LOG_EVENT_BAD_STICKY_COOKIE_LENGTH,
-			  req->conn->sk, "bad sticky cookie length", " %lu(%lu)\n",
-			  value->len, sizeof(StickyVal) * 2);
+			  req->conn->sk, value->len, sizeof(StickyVal) * 2);
 		tfw_http_sticky_calc(req, sv);
 		return TFW_HTTP_SESS_BAD_COOKIE;
 	}
@@ -535,7 +523,7 @@ tfw_http_sticky_verify(TfwHttpReq *req, TfwStr *value, StickyVal *sv)
 
 	if (__sticky_calc(req, sv)) {
 		sess_warn(TFW_LOG_EVENT_STICKY_COOKIE_CALC_FAILED,
-			  req->conn->sk, "cannot compute sticky cookie value", "\n");
+			  req->conn->sk);
 		return TFW_HTTP_SESS_FAILURE;
 	}
 
@@ -545,8 +533,7 @@ tfw_http_sticky_verify(TfwHttpReq *req, TfwStr *value, StickyVal *sv)
 	/* The cookie is valid but already expired, reject it. */
 	if (jiffies > sv->ts + (unsigned long)sticky->sess_lifetime * HZ) {
 		sess_warn(TFW_LOG_EVENT_STICKY_COOKIE_EXPIRED, req->conn->sk,
-			  "sticky cookie value expired",
-			  " (issued=%lu lifetime=%lu now=%lu)\n", sv->ts,
+			  sv->ts,
 			  (unsigned long)sticky->sess_lifetime * HZ, jiffies);
 		return TFW_HTTP_SESS_BAD_COOKIE;
 	}
@@ -696,8 +683,6 @@ tfw_http_sess_check_jsch(StickyVal *sv, TfwHttpReq* req)
 		return 0;
 
 	sess_warn(TFW_LOG_EVENT_JSCH_EARLY_REDIRECT, req->conn->sk,
-		  "jsch redirect received too early",
-		  " (%lu is not after %lu)\n",
 		  req->jrxtstamp, min_time);
 
 	return TFW_HTTP_SESS_JS_DOES_NOT_PASS;

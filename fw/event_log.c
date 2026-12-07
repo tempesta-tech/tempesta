@@ -77,6 +77,23 @@ static DEFINE_PER_CPU_ALIGNED(char[ACCESS_LOG_BUF_SIZE], access_log_buf);
 static DEFINE_PER_CPU_ALIGNED(u64, mmap_log_dropped);
 static long mmap_log_buffer_size;
 
+void
+__tfw_event_log_dmesg(const TfwAddr *addr, const char *fmt, ...)
+{
+	va_list args;
+	struct va_format vaf = { .fmt = fmt, .va = &args };
+
+	va_start(args, fmt);
+
+	if (addr)
+		TFW_WITH_ADDR_FMT(addr, TFW_NO_PORT, addr_str,
+				  T_WARN("%s: %pV\n", addr_str, &vaf));
+	else
+		T_WARN("%pV\n", &vaf);
+
+	va_end(args);
+}
+
 /** Build string consists of chunks that belong to the header value.
  * If header value is empty, then it returns "-" to be nginx-like.
  *

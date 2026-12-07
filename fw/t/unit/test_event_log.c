@@ -327,7 +327,7 @@ TEST(event_log, event_counters)
 	suspicious_count = this_cpu_read(
 		log_event_counters[TFW_LOG_EVENT_SPLITTING_ATTACK]);
 
-	/* Count with mmap disabled, without touching sockets or payloads. */
+	/* With mmap disabled, only dmesg evaluates sockets and payloads. */
 	for (mode = ACCESS_LOG_OFF; mode <= ACCESS_LOG_DMESG; ++mode) {
 		access_log_type = mode;
 		log_dos_event(TFW_LOG_EVENT_MAX_CONN_EXCEEDED, NULL, false,
@@ -336,8 +336,8 @@ TEST(event_log, event_counters)
 		log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK,
 				     (++socket_evaluated, NULL), false);
 	}
-	EXPECT_ZERO(payload_evaluated);
-	EXPECT_ZERO(socket_evaluated);
+	EXPECT_EQ(payload_evaluated, 1);
+	EXPECT_EQ(socket_evaluated, 2);
 	EXPECT_ZERO(buf->head);
 	EXPECT_ZERO(this_cpu_read(mmap_log_dropped));
 	EXPECT_EQ(
@@ -353,6 +353,7 @@ TEST(event_log, event_counters)
 			log_event_counters[TFW_LOG_EVENT_SPLITTING_ATTACK]),
 		suspicious_count + 2);
 
+	payload_evaluated = 0;
 	access_log_type = ACCESS_LOG_MMAP;
 	log_dos_event(TFW_LOG_EVENT_MAX_CONN_EXCEEDED, NULL, false,
 		      ++payload_evaluated, 2L);
@@ -459,6 +460,7 @@ TEST(event_log, event_counters)
 		suspicious_count + 8);
 
 	/* Invalid payloads are dropped; the next record reports the loss. */
+	access_log_type = ACCESS_LOG_MMAP;
 	head = buf->head;
 	log_dos_event(TFW_LOG_EVENT_RESTRICTED_CT_HDR, NULL, false, -1, NULL);
 	EXPECT_EQ(buf->head, head);

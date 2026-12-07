@@ -98,75 +98,12 @@ typedef struct {
 #define FRANG_ACC2CLI(a)	container_of((TfwClassifierPrvt *)a,	\
 					     TfwClient, class_prvt)
 
-#define frang_msg_ev_log(event_type, sk, ip_block, ...)			\
+#define frang_msg(event_type, sk, ip_block, ...)			\
 	log_web_attack_event(event_type, sk, ip_block, ##__VA_ARGS__)
 
-#define __frang_msg(check, addr, fmt, ...)				\
-	T_WARN_MOD_ADDR(frang, check, addr, TFW_NO_PORT, fmt, ##__VA_ARGS__)
-
-#define frang_msg(check, addr, fmt, ...)				\
-do {									\
-	if (access_log_dmesg_enabled())					\
-		T_WARN_MOD_ADDR(frang, check, addr, TFW_NO_PORT, fmt,	\
-				##__VA_ARGS__);				\
-} while (0)
-
-#define frang_msg_lock(lock, check, addr, fmt, ...)			\
-do {									\
-	if (access_log_dmesg_enabled()) {				\
-		spin_lock(lock);					\
-		__frang_msg(check, addr, fmt, ##__VA_ARGS__);		\
-		spin_unlock(lock);					\
-	}								\
-} while(0)
-
-/*
- * Client actions has triggered a security event. Log into mmap event log.
- */
-#define frang_limmsg_ev_log(event_type, sk, ip_block, curr_val, lim)	\
+/* Client actions triggered a security event. */
+#define frang_limmsg(event_type, sk, ip_block, curr_val, lim)		\
 	log_dos_event(event_type, sk, ip_block, (long)curr_val,	(long)lim)
-
-#define __frang_limmsg(lim_name, curr_val, lim, addr)			\
-	frang_msg(lim_name " exceeded", (addr), ": %ld (lim=%ld)\n",	\
-		  (long)curr_val, (long)lim)
-
-/*
- * Client actions has triggered a security event. Log the client addr and
- * Frang limit name.
- */
-#define frang_limmsg(lim_name, curr_val, lim, addr)			\
-do {									\
-	if (access_log_dmesg_enabled())					\
-		__frang_limmsg(lim_name, curr_val, lim, addr);		\
-} while (0)
-
-#define frang_limmsg_lock(lock, lim_name, curr_val, lim, addr)		\
-do {									\
-	if (access_log_dmesg_enabled()) {				\
-		spin_lock(lock);					\
-		__frang_limmsg(lim_name, curr_val, lim, addr);		\
-		spin_unlock(lock);					\
-	}								\
-} while (0)
-
-/*
- * Local subsystem has triggered a security event, mostly it's a
- * misconfiguration issue. Log the event and subsystem name.
- */
-#define frang_limmsg_local(lim_name, curr_val, lim, system)		\
-do {									\
-	if (access_log_dmesg_enabled())					\
-		T_WARN("frang: " lim_name " exceeded for '%s' subsystem: " \
-		       "%ld (lim=%ld)\n", system, (long)curr_val,	\
-		       (long)lim);					\
-} while (0)
-
-/*
- * Local subsystem has triggered a security event, mostly it's a
- * misconfiguration issue.
- */
-#define frang_limmsg_ev_log_local(event_type, ip_block, curr_val, lim)	\
-	log_dos_event(event_type, NULL, ip_block, (long)curr_val, (long)lim)
 
 #ifdef DEBUG
 #define frang_dbg_lock(lock, fmt_msg, addr, ...)			\
@@ -261,16 +198,8 @@ frang_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwAddr *addr,
 	frang_acc_history_init(ra, ts);
 
 	if (conf->conn_max && unlikely(ra->conn_curr > conf->conn_max)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_MAX_CONN_EXCEEDED,
-				    sk, conf->ip_block,
-				    ra->conn_curr, conf->conn_max);
-
-		/*
-		 * TODO: Write documentation about getting rid of the second
-		 * logging call, when we will ready to update tests.
-		 */
-		frang_limmsg("connections max num.", ra->conn_curr,
-			     conf->conn_max, &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_MAX_CONN_EXCEEDED, sk,
+			     conf->ip_block, ra->conn_curr, conf->conn_max);
 
 		spin_unlock(&ra->lock);
 		return T_BLOCK;
@@ -279,12 +208,9 @@ frang_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwAddr *addr,
 	if (conf->conn_burst
 	    && unlikely(ra->history[i].conn_new > conf->conn_burst))
 	{
-		frang_limmsg_ev_log(TFW_LOG_EVENT_CONN_BURST_EXCEEDED,
-				    sk, conf->ip_block, ra->history[i].conn_new,
-				    conf->conn_burst);
-
-		frang_limmsg("new connections burst",
-			     ra->history[i].conn_new, conf->conn_burst, addr);
+		frang_limmsg(TFW_LOG_EVENT_CONN_BURST_EXCEEDED, sk,
+			     conf->ip_block, ra->history[i].conn_new,
+			     conf->conn_burst);
 		spin_unlock(&ra->lock);
 		return T_BLOCK;
 	}
@@ -298,12 +224,8 @@ frang_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwAddr *addr,
 				csum += ra->history[j].conn_new;
 
 		if (unlikely(csum > conf->conn_rate)) {
-			frang_limmsg_ev_log(TFW_LOG_EVENT_CONN_RATE_EXCEEDED,
-					    sk, conf->ip_block,
-					    csum, conf->conn_rate);
-
-			frang_limmsg("new connections rate", csum,
-				     conf->conn_rate, addr);
+			frang_limmsg(TFW_LOG_EVENT_CONN_RATE_EXCEEDED, sk,
+				     conf->ip_block, csum, conf->conn_rate);
 			spin_unlock(&ra->lock);
 			return T_BLOCK;
 		}
@@ -452,12 +374,9 @@ frang_req_limit(FrangAcc *ra, FrangGlobCfg *fg_cfg, struct sock *sk)
 
 	if (fg_cfg->req_burst
 	    && unlikely(ra->history[i].req > fg_cfg->req_burst)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_REQ_BURST_EXCEEDED,
-				    sk, fg_cfg->ip_block,
-				    ra->history[i].req, fg_cfg->req_burst);
-
-		frang_limmsg("requests burst", ra->history[i].req,
-			     fg_cfg->req_burst, &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_REQ_BURST_EXCEEDED,
+			     sk, fg_cfg->ip_block, ra->history[i].req,
+			     fg_cfg->req_burst);
 		spin_unlock(&ra->lock);
 		return T_BLOCK;
 	}
@@ -470,12 +389,8 @@ frang_req_limit(FrangAcc *ra, FrangGlobCfg *fg_cfg, struct sock *sk)
 			if (frang_time_in_frame(ts, ra->history[j].ts))
 				rsum += ra->history[j].req;
 		if (unlikely(rsum > fg_cfg->req_rate)) {
-			frang_limmsg_ev_log(TFW_LOG_EVENT_REQ_RATE_EXCEEDED,
-					    sk, fg_cfg->ip_block,
-					    rsum, fg_cfg->req_rate);
-
-			frang_limmsg("request rate", rsum, fg_cfg->req_rate,
-				     &FRANG_ACC2CLI(ra)->addr);
+			frang_limmsg(TFW_LOG_EVENT_REQ_RATE_EXCEEDED, sk,
+				     fg_cfg->ip_block, rsum, fg_cfg->req_rate);
 			spin_unlock(&ra->lock);
 			return T_BLOCK;
 		}
@@ -491,13 +406,8 @@ frang_http_uri_len(const TfwHttpReq *req, FrangAcc *ra, unsigned int uri_len,
 		   struct sock *sk, bool ip_block)
 {
 	if (unlikely(req->uri_path.len > uri_len)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_URI_LEN_EXCEEDED, sk,
-				    ip_block, req->uri_path.len,
-				    uri_len);
-
-		frang_limmsg_lock(&ra->lock, "HTTP URI length",
-				  req->uri_path.len, uri_len,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_URI_LEN_EXCEEDED, sk, ip_block,
+			     req->uri_path.len, uri_len);
 		return T_BLOCK;
 	}
 
@@ -511,12 +421,8 @@ frang_http_methods(const TfwHttpReq *req, FrangAcc *ra, unsigned long m_mask,
 	unsigned long mbit = (1UL << req->method);
 
 	if (unlikely(!(m_mask & mbit))) {
-		frang_msg_ev_log(TFW_LOG_EVENT_RESTRICTED_HTTP_METHOD,
-				 req->conn->sk, ip_block, req->method, mbit);
-
-		frang_msg_lock(&ra->lock, "restricted HTTP method",
-			       &FRANG_ACC2CLI(ra)->addr, ": %u (%#lxu)\n",
-			       req->method, mbit);
+		frang_msg(TFW_LOG_EVENT_RESTRICTED_HTTP_METHOD, req->conn->sk,
+			  ip_block, req->method, mbit);
 		return T_BLOCK;
 	}
 
@@ -535,13 +441,8 @@ frang_http_methods_override(const TfwHttpReq *req, FrangAcc *ra,
 	    || (f_cfg->http_methods_mask &&
 		unlikely(!(f_cfg->http_methods_mask & mbit))))
 	{
-		frang_msg_ev_log(TFW_LOG_EVENT_RESTRICTED_OVERR_HTTP_METHOD,
-				 req->conn->sk, ip_block,
-				 req->method_override, mbit);
-
-		frang_msg_lock(&ra->lock, "restricted overridden HTTP method",
-			       &FRANG_ACC2CLI(ra)->addr, ": %u (%#lxu)\n",
-			       req->method_override, mbit);
+		frang_msg(TFW_LOG_EVENT_RESTRICTED_OVERR_HTTP_METHOD,
+			  req->conn->sk, ip_block, req->method_override, mbit);
 		return T_BLOCK;
 	}
 
@@ -572,13 +473,8 @@ frang_http_upgrade_websocket(const TfwHttpReq *req, FrangAcc *ra,
 		if (test_bit(TFW_HTTP_B_UPGRADE_WEBSOCKET, req->flags)
 		    && !test_bit(TFW_HTTP_B_CONN_UPGRADE, req->flags))
 		{
-			frang_msg_ev_log(TFW_LOG_EVENT_UPGRADE_NO_CONN_OPTION,
-					 req->conn->sk, ip_block);
-
-			frang_msg_lock(&ra->lock, "upgrade request without"
-				       " connection option",
-				       &FRANG_ACC2CLI(ra)->addr,
-				       ": protocol: %s\n", "websocket");
+			frang_msg(TFW_LOG_EVENT_UPGRADE_NO_CONN_OPTION,
+				  req->conn->sk, ip_block);
 			return T_BLOCK;
 		}
 		if (req->version < TFW_HTTP_VER_11)
@@ -605,11 +501,7 @@ frang_http_ct_check(const TfwHttpReq *req, FrangAcc *ra, FrangCtVals *ct_vals,
 		return T_OK;
 
 	if (TFW_STR_EMPTY(&req->h_tbl->tbl[TFW_HTTP_HDR_CONTENT_TYPE])) {
-		frang_msg_ev_log(TFW_LOG_EVENT_MISSED_CT_HDR, req->conn->sk,
-				 ip_block);
-
-		frang_msg_lock(&ra->lock, "Content-Type header field",
-			       &FRANG_ACC2CLI(ra)->addr, " is missed\n");
+		frang_msg(TFW_LOG_EVENT_MISSED_CT_HDR, req->conn->sk, ip_block);
 		return T_BLOCK;
 	}
 
@@ -653,18 +545,10 @@ frang_http_ct_check(const TfwHttpReq *req, FrangAcc *ra, FrangCtVals *ct_vals,
 	/* Take first chunk only for logging. */
 	s = TFW_STR_CHUNK(&field, 0);
 	if (s) {
-		frang_msg_ev_log(TFW_LOG_EVENT_RESTRICTED_CT_HDR,
-				 req->conn->sk, ip_block, PR_TFW_STR(s));
-
-		frang_msg_lock(&ra->lock, "restricted Content-Type",
-			       &FRANG_ACC2CLI(ra)->addr,
-			       ": %.*s\n", PR_TFW_STR(s));
+		frang_msg(TFW_LOG_EVENT_RESTRICTED_CT_HDR, req->conn->sk,
+			  ip_block, PR_TFW_STR(s));
 	} else {
-		frang_msg_ev_log(TFW_LOG_EVENT_EMPTY_CT_HDR, req->conn->sk,
-				 ip_block);
-
-		frang_msg_lock(&ra->lock, "restricted empty Content-Type",
-			       &FRANG_ACC2CLI(ra)->addr, "\n");
+		frang_msg(TFW_LOG_EVENT_EMPTY_CT_HDR, req->conn->sk, ip_block);
 	}
 
 	return T_BLOCK;
@@ -803,14 +687,9 @@ frang_http_domain_fronting_check(const TfwHttpReq *req, FrangAcc *ra,
 		tls_name = tctx->vhost ? ((TfwVhost *)tctx->vhost)->name
 				       : null_name;
 		req_name = req->vhost ? req->vhost->name : null_name;
-		frang_msg_ev_log(TFW_LOG_EVENT_VHOST_SNI_NOT_MATCH_AUTH,
-				 req->conn->sk, ip_block, PR_TFW_STR(&tls_name),
-				 PR_TFW_STR(&req_name));
-
-		frang_msg_lock(&ra->lock, "vhost by SNI doesn't match"
-			       " vhost by authority", &FRANG_ACC2CLI(ra)->addr,
-			       " ('%.*s' vs '%.*s')\n",
-			       PR_TFW_STR(&tls_name), PR_TFW_STR(&req_name));
+		frang_msg(TFW_LOG_EVENT_VHOST_SNI_NOT_MATCH_AUTH,
+			  req->conn->sk, ip_block, PR_TFW_STR(&tls_name),
+			  PR_TFW_STR(&req_name));
 		tfw_vhost_put(tls_vhost);
 		return T_BLOCK;
 	}
@@ -860,12 +739,8 @@ frang_http_host_check(const TfwHttpReq *req, FrangAcc *ra, bool ip_block)
 		 */
 		if (!TFW_STR_EMPTY(&authority) && !TFW_STR_EMPTY(&host)
                     && tfw_strcmp(&authority, &host) != 0) {
-			frang_msg_ev_log(TFW_LOG_EVENT_REQ_AUTH_DIFF_HOST,
-					 req->conn->sk, ip_block);
-
-			frang_msg_lock(&ra->lock, "Request :authority differs"
-				       " from Host", &FRANG_ACC2CLI(ra)->addr,
-				       "\n");
+			frang_msg(TFW_LOG_EVENT_REQ_AUTH_DIFF_HOST,
+				  req->conn->sk, ip_block);
                         return T_BLOCK;
                 }
                 break;
@@ -883,26 +758,15 @@ frang_http_host_check(const TfwHttpReq *req, FrangAcc *ra, bool ip_block)
 
 			/* Check that ports are the same. */
 			if (unlikely(uri_port != host_port)) {
-				frang_msg_ev_log(TFW_LOG_EVENT_PORT_HOST_DIFF,
-						 req->conn->sk, ip_block,
-						 host_port, uri_port);
-
-				frang_msg_lock(&ra->lock, "port from host header doesn't"
-					       " match port from uri",
-					       &FRANG_ACC2CLI(ra)->addr,
-					       ": %u (%u)\n", host_port,
-					       uri_port);
+				frang_msg(TFW_LOG_EVENT_PORT_HOST_DIFF,
+					  req->conn->sk, ip_block, host_port,
+					  uri_port);
 				return T_BLOCK;
 			}
 
 			if (tfw_stricmpspn(&req->host, &host, ':') != 0) {
-				frang_msg_ev_log(TFW_LOG_EVENT_REQ_HOST_DIFF_URI,
-						 req->conn->sk, ip_block);
-
-				frang_msg_lock(&ra->lock, "Request host from"
-					       " absolute URI differs from Host"
-					       " header",
-					       &FRANG_ACC2CLI(ra)->addr, "\n");
+				frang_msg(TFW_LOG_EVENT_REQ_HOST_DIFF_URI,
+					  req->conn->sk, ip_block);
 				return T_BLOCK;
 			}
 		}
@@ -922,11 +786,8 @@ frang_http_host_check(const TfwHttpReq *req, FrangAcc *ra, bool ip_block)
 		if (TFW_STR_EMPTY(&req->host) && TFW_STR_EMPTY(&prim_trim))
 			return T_OK;
 
-		frang_msg_ev_log(TFW_LOG_EVENT_HOST_HDR_IN_OLD_PROTO,
-				 req->conn->sk, ip_block);
-
-		frang_msg_lock(&ra->lock, "Host header field in protocol prior"
-			       " to HTTP/1.1", &FRANG_ACC2CLI(ra)->addr, "\n");
+		frang_msg(TFW_LOG_EVENT_HOST_HDR_IN_OLD_PROTO, req->conn->sk,
+			  ip_block);
 		return T_BLOCK;
 	default:
 		return T_BLOCK;
@@ -935,12 +796,8 @@ frang_http_host_check(const TfwHttpReq *req, FrangAcc *ra, bool ip_block)
 	/* Check that host header is not a IP address. */
 	if (!TFW_STR_EMPTY(&req->host)
 	    && unlikely(!tfw_addr_pton(&req->host, &addr))) {
-		frang_msg_ev_log(TFW_LOG_EVENT_IP_ADDR_IN_HOST, req->conn->sk,
-				 ip_block);
-
-		frang_msg_lock(&ra->lock, "Host header field contains"
-			       " IP address", &FRANG_ACC2CLI(ra)->addr,
-			       "\n");
+		frang_msg(TFW_LOG_EVENT_IP_ADDR_IN_HOST, req->conn->sk,
+			  ip_block);
 		return T_BLOCK;
 	}
 
@@ -950,13 +807,8 @@ frang_http_host_check(const TfwHttpReq *req, FrangAcc *ra, bool ip_block)
 	 */
 	real_port = be16_to_cpu(inet_sk(req->conn->sk)->inet_sport);
 	if (unlikely(host_port != real_port)) {
-		frang_msg_ev_log(TFW_LOG_EVENT_HOST_PORT_N_MATCH_REAL_PORT,
-				 req->conn->sk, ip_block, host_port,
-				 real_port);
-
-		frang_msg_lock(&ra->lock, "port from host header doesn't"
-			       " match real port", &FRANG_ACC2CLI(ra)->addr,
-			       ": %u (%u)\n", host_port, real_port);
+		frang_msg(TFW_LOG_EVENT_HOST_PORT_N_MATCH_REAL_PORT,
+			  req->conn->sk, ip_block, host_port, real_port);
 		return T_BLOCK;
 	}
 
@@ -1034,27 +886,17 @@ frang_http_req_incomplete_hdrs_check(FrangAcc *ra, TfwFsmData *data,
 		unsigned long delta = fg_cfg->clnt_hdr_timeout;
 
 		if (time_is_before_jiffies(start + delta)) {
-			frang_limmsg_ev_log(TFW_LOG_EVENT_CL_HEADER_TIMEOUT_EXCEEDED,
-					    sk, fg_cfg->ip_block,
-					    jiffies_to_msecs(jiffies - start),
-					    jiffies_to_msecs(delta));
-
-			frang_limmsg_lock(&ra->lock, "client header timeout",
-					  jiffies_to_msecs(jiffies - start),
-					  jiffies_to_msecs(delta),
-					  &FRANG_ACC2CLI(ra)->addr);
+			frang_limmsg(TFW_LOG_EVENT_CL_HEADER_TIMEOUT_EXCEEDED,
+				     sk, fg_cfg->ip_block,
+				     jiffies_to_msecs(jiffies - start),
+				     jiffies_to_msecs(delta));
 			goto block;
 		}
 	}
 
 	if (hchnk_cnt && unlikely(req->chunk_cnt > hchnk_cnt)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_CL_HEADER_CHUNK_EXCEEDED,
-				    sk, fg_cfg->ip_block,
-				    req->chunk_cnt, hchnk_cnt);
-
-		frang_limmsg_lock(&ra->lock, "HTTP header chunk count",
-				  req->chunk_cnt, hchnk_cnt,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_CL_HEADER_CHUNK_EXCEEDED, sk,
+			     fg_cfg->ip_block, req->chunk_cnt, hchnk_cnt);
 		goto block;
 	}
 
@@ -1091,15 +933,10 @@ frang_http_req_incomplete_body_check(FrangAcc *ra, TfwFsmData *data,
 		unsigned long delta = body_timeout;
 
 		if (unlikely(time_is_before_jiffies(start + delta))) {
-			frang_limmsg_ev_log(TFW_LOG_EVENT_CL_BODY_TIMEOUT_EXCEEDED,
-					    sk, fg_cfg->ip_block,
-					    jiffies_to_msecs(jiffies - start),
-					    jiffies_to_msecs(delta));
-
-			frang_limmsg_lock(&ra->lock, "client body timeout",
-					  jiffies_to_msecs(jiffies - start),
-					  jiffies_to_msecs(delta),
-					  &FRANG_ACC2CLI(ra)->addr);
+			frang_limmsg(TFW_LOG_EVENT_CL_BODY_TIMEOUT_EXCEEDED,
+				     sk, fg_cfg->ip_block,
+				     jiffies_to_msecs(jiffies - start),
+				     jiffies_to_msecs(delta));
 			goto block;
 		}
 		req->tm_bchunk = jiffies;
@@ -1107,24 +944,14 @@ frang_http_req_incomplete_body_check(FrangAcc *ra, TfwFsmData *data,
 
 	/* Limit number of chunks in request body */
 	if (bchunk_cnt && unlikely(req->chunk_cnt > bchunk_cnt)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_CL_BODY_CHUNK_EXCEEDED,
-				    sk, fg_cfg->ip_block,
-				    req->chunk_cnt, bchunk_cnt);
-
-		frang_limmsg_lock(&ra->lock, "HTTP body chunk count",
-				  req->chunk_cnt, bchunk_cnt,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_CL_BODY_CHUNK_EXCEEDED, sk,
+			     fg_cfg->ip_block, req->chunk_cnt, bchunk_cnt);
 		goto block;
 	}
 
 	if (body_len && unlikely(req->body.len > body_len)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_BODY_LENGTH_EXCEEDED,
-				    sk, fg_cfg->ip_block,
-				    req->body.len, body_len);
-
-		frang_limmsg_lock(&ra->lock, "HTTP body length",
-				  req->body.len, body_len,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_BODY_LENGTH_EXCEEDED, sk,
+			     fg_cfg->ip_block, req->body.len, body_len);
 		goto block;
 	}
 
@@ -1185,11 +1012,8 @@ frang_http_req_trailer_check(FrangAcc *ra, TfwFsmData *data,
 	r = frang_http_req_incomplete_body_check(ra, data, fg_cfg, f_cfg,
 						 req->conn->sk);
 	if (unlikely(test_bit(TFW_HTTP_B_FIELD_DUPENTRY, req->flags))) {
-		frang_msg_ev_log(TFW_LOG_EVENT_DUP_HDR_FIELD_IN_TRAILER,
-				 req->conn->sk, fg_cfg->ip_block);
-
-		frang_msg_lock(&ra->lock, "duplicate header field found",
-			       &FRANG_ACC2CLI(ra)->addr, "\n");
+		frang_msg(TFW_LOG_EVENT_DUP_HDR_FIELD_IN_TRAILER, req->conn->sk,
+			  fg_cfg->ip_block);
 		return T_BLOCK;
 	}
 	if (unlikely(r))
@@ -1215,12 +1039,8 @@ frang_http_req_trailer_check(FrangAcc *ra, TfwFsmData *data,
 			dups += 1;
 		}
 		if (trailers && unlikely(dups != trailers)) {
-			frang_msg_ev_log(TFW_LOG_EVENT_DUP_HDR_FIELD_IN_TRAILER_REG,
-					 req->conn->sk, fg_cfg->ip_block);
-
-			frang_msg_lock(&ra->lock, "HTTP field appear in"
-				       " header and trailer for client",
-				       &FRANG_ACC2CLI(ra)->addr, "\n");
+			frang_msg(TFW_LOG_EVENT_DUP_HDR_FIELD_IN_TRAILER_REG,
+				  req->conn->sk, fg_cfg->ip_block);
 			return T_BLOCK;
 		}
 	}
@@ -1333,12 +1153,8 @@ frang_http_req_process(FrangAcc *ra, TfwConn *conn, TfwFsmData *data,
 	 */
 	T_FSM_STATE(Frang_Req_Hdr_Check) {
 		if (test_bit(TFW_HTTP_B_FIELD_DUPENTRY, req->flags)) {
-			frang_msg_ev_log(TFW_LOG_EVENT_DUP_HDR_FIELD, conn->sk,
-					 fg_cfg->ip_block);
-
-			frang_msg_lock(&ra->lock, "duplicate header"
-				       " field found",
-				       &FRANG_ACC2CLI(ra)->addr, "\n");
+			frang_msg(TFW_LOG_EVENT_DUP_HDR_FIELD, conn->sk,
+				  fg_cfg->ip_block);
 			r = T_BLOCK;
 			T_FSM_EXIT();
 		}
@@ -1472,8 +1288,6 @@ frang_resp_process(TfwHttpResp *resp)
 	TfwHttpReq *req = resp->req;
 #ifdef DISABLED_934
 	TfwAddr *cli_addr = NULL;
-#else
-	TfwAddr cli_addr = {};
 #endif
 	TfwLocation *loc = req->location ? : req->vhost->loc_dflt;
 	unsigned long body_len = loc->frang_cfg->http_body_len;
@@ -1504,24 +1318,23 @@ frang_resp_process(TfwHttpResp *resp)
 				: req->vhost->frang_gconf;
 
 		if (req->conn) {
-			frang_limmsg_ev_log(TFW_LOG_EVENT_BODY_LEN_EXCEEDED,
-					    req->conn->sk, cfg->ip_block,
-					    exceeded, body_len);
-
-#ifndef DISABLED_934
-			if (access_log_dmesg_enabled())
-				ss_getpeername(req->conn->sk, &cli_addr);
+#ifdef DISABLED_934
+			log_dos_event_addr(TFW_LOG_EVENT_BODY_LEN_EXCEEDED,
+					   req->conn->sk, cli_addr,
+					   cfg->ip_block, (long)exceeded,
+					   (long)body_len);
+#else
+			frang_limmsg(TFW_LOG_EVENT_BODY_LEN_EXCEEDED,
+				     req->conn->sk, cfg->ip_block, exceeded,
+				     body_len);
 #endif
-			frang_limmsg("HTTP response body length", exceeded,
-				     body_len, &cli_addr);
 		} else {
-			frang_limmsg_ev_log_local(TFW_LOG_EVENT_BODY_LEN_EXCEEDED_HM,
-						  cfg->ip_block, exceeded,
-						  body_len);
-
-			frang_limmsg_local("HTTP response body length",
-					   exceeded, body_len,
-					   "Health Monitor");
+			/*
+			 * local subsystem has triggered a security event,
+			 * mostly it's a misconfiguration issue.
+			 */
+			frang_limmsg(TFW_LOG_EVENT_BODY_LEN_EXCEEDED_HM,
+				     NULL, false, exceeded, body_len);
 		}
 		r = T_BLOCK;
 	}
@@ -1550,12 +1363,8 @@ frang_resp_code_limit(FrangAcc *ra, FrangHttpRespCodeBlock *resp_cblk,
 			cnt += stat[i].cnt;
 	}
 	if (unlikely(cnt > resp_cblk->limit)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_RESP_CODE_BLOCK_EXCEEDED,
-				    sk, fg_cfg->ip_block, cnt,
-				    resp_cblk->limit);
-
-		frang_limmsg("http_resp_code_block limit", cnt,
-			     resp_cblk->limit, &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_RESP_CODE_BLOCK_EXCEEDED, sk,
+			     fg_cfg->ip_block, cnt, resp_cblk->limit);
 		return T_BLOCK;
 	}
 
@@ -1667,15 +1476,10 @@ frang_tls_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwTlsConn *conn,
 		    && unlikely(ra->history[i].tls_sess_new >
 				conf->tls_new_conn_burst))
 		{
-			frang_limmsg_ev_log(TFW_LOG_EVENT_TLS_CONN_BURST_EXCEEDED,
-					    conn->cli_conn.sk, conf->ip_block,
-					    ra->history[i].tls_sess_new,
-					    conf->tls_new_conn_burst);
-
-			frang_limmsg("new TLS connections burst",
+			frang_limmsg(TFW_LOG_EVENT_TLS_CONN_BURST_EXCEEDED,
+				     conn->cli_conn.sk, conf->ip_block,
 				     ra->history[i].tls_sess_new,
-				     conf->tls_new_conn_burst,
-				     &FRANG_ACC2CLI(ra)->addr);
+				     conf->tls_new_conn_burst);
 			return T_BLOCK_WITH_RST;
 		}
 		break;
@@ -1701,13 +1505,9 @@ frang_tls_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwTlsConn *conn,
 		if (conf->tls_new_conn_rate
 		    && unlikely(sum_new > conf->tls_new_conn_rate))
 		{
-			frang_limmsg_ev_log(TFW_LOG_EVENT_TLS_CONN_RATE_EXCEEDED,
-					    conn->cli_conn.sk, conf->ip_block,
-					    sum_new, conf->tls_new_conn_rate);
-
-			frang_limmsg("new TLS connections rate", sum_new,
-				     conf->tls_new_conn_rate,
-				     &FRANG_ACC2CLI(ra)->addr);
+			frang_limmsg(TFW_LOG_EVENT_TLS_CONN_RATE_EXCEEDED,
+				     conn->cli_conn.sk, conf->ip_block,
+				     sum_new, conf->tls_new_conn_rate);
 			return T_BLOCK_WITH_RST;
 		}
 		break;
@@ -1716,15 +1516,10 @@ frang_tls_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwTlsConn *conn,
 		    && unlikely(sum_incomplete >
 		    		conf->tls_incomplete_conn_rate))
 		{
-			frang_limmsg_ev_log(TFW_LOG_EVENT_TLS_INCOMP_CONN_RATE_EXCEEDED,
-					    conn->cli_conn.sk, conf->ip_block,
-					    sum_incomplete,
-					    conf->tls_incomplete_conn_rate);
-
-			frang_limmsg("incomplete TLS connections rate",
+			frang_limmsg(TFW_LOG_EVENT_TLS_INCOMP_CONN_RATE_EXCEEDED,
+				     conn->cli_conn.sk, conf->ip_block,
 				     sum_incomplete,
-				     conf->tls_incomplete_conn_rate,
-				     &FRANG_ACC2CLI(ra)->addr);
+				     conf->tls_incomplete_conn_rate);
 			return T_BLOCK_WITH_RST;
 		}
 		break;
@@ -1771,12 +1566,9 @@ __frang_http_hdr_len(FrangAcc *ra, TfwHttpReq *req, unsigned int new_hdr_len,
 
 	cur_hdr_len = TFW_HTTP_MSG_HDR_OVERHEAD(req) + new_hdr_len;
 	if (unlikely(cur_hdr_len > max_hdr_len)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_HTTP_HDR_LEN_EXCEEDED,
-				    req->conn->sk, conf->ip_block,
-				    cur_hdr_len, max_hdr_len);
-
-		frang_limmsg_lock(&ra->lock, "HTTP header length", cur_hdr_len,
-				  max_hdr_len, &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_HTTP_HDR_LEN_EXCEEDED,
+			     req->conn->sk, conf->ip_block, cur_hdr_len,
+			     max_hdr_len);
 		return T_BLOCK;
 	}
 
@@ -1788,13 +1580,9 @@ __frang_http_hdr_cnt(FrangAcc *ra, TfwHttpReq *req, unsigned int hdr_cnt,
 		     FrangGlobCfg *conf)
 {
 	if (unlikely(req->headers_cnt + 1 > hdr_cnt)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_HTTP_HDRS_COUNT_EXCEEDED,
-				    req->conn->sk, conf->ip_block,
-				    req->headers_cnt + 1, hdr_cnt);
-
-		frang_limmsg_lock(&ra->lock, "HTTP headers count",
-				  req->headers_cnt + 1, hdr_cnt,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_HTTP_HDRS_COUNT_EXCEEDED,
+			     req->conn->sk, conf->ip_block,
+			     req->headers_cnt + 1, hdr_cnt);
 		return T_BLOCK;
 	}
 
@@ -1813,13 +1601,9 @@ __frang_http_hdr_list_size(FrangAcc *ra, TfwHttpReq *req,
 		new_hdr_len + TFW_HTTP_MSG_HDR_OVERHEAD(req);
 
 	if (unlikely(cur_hdr_list_size > max_hdr_list_size)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_HTTP_HDR_LIST_SIZE_EXCEEDED,
-				    req->conn->sk, conf->ip_block,
-				    cur_hdr_list_size, max_hdr_list_size);
-
-		frang_limmsg_lock(&ra->lock, "HTTP header list size",
-				  cur_hdr_list_size, max_hdr_list_size,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_HTTP_HDR_LIST_SIZE_EXCEEDED,
+			     req->conn->sk, conf->ip_block, cur_hdr_list_size,
+			     max_hdr_list_size);
 		return T_BLOCK;
 	}
 
@@ -1942,12 +1726,8 @@ frang_sticky_cookie_limit(FrangAcc *ra, TfwCliConn *conn,
 	}
 
 	if (unlikely(msum > max_misses)) {
-		frang_limmsg_ev_log(TFW_LOG_EVENT_STICKY_MAX_MISSES_EXCEEDED,
-				    conn->sk, ip_block,
-				    msum, max_misses);
-
-		frang_limmsg_lock(&ra->lock, "max rmisses", msum, max_misses,
-				  &FRANG_ACC2CLI(ra)->addr);
+		frang_limmsg(TFW_LOG_EVENT_STICKY_MAX_MISSES_EXCEEDED,
+			     conn->sk, ip_block, msum, max_misses);
 		return T_BLOCK;
 	}
 
