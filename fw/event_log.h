@@ -121,6 +121,7 @@ typedef unsigned short TfwLogFieldLen;
 #define ACCESS_LOG_OFF   0
 #define ACCESS_LOG_DMESG 1
 #define ACCESS_LOG_MMAP  2
+#define ACCESS_LOG_NO_REQ_LOG 4
 
 #define TFW_EVENT_LOG_MAX_BIN_LEN 65535U
 

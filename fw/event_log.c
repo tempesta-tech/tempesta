@@ -876,6 +876,9 @@ void
 do_access_log_req(TfwHttpReq *req, int resp_status,
 		  unsigned long resp_content_length)
 {
+	if (access_log_type & ACCESS_LOG_NO_REQ_LOG)
+		return;
+
 	if (access_log_type & ACCESS_LOG_MMAP)
 		do_access_log_req_mmap(req, (u16)resp_status, resp_content_length);
 
@@ -895,6 +898,7 @@ static int
 cfg_access_log_set(TfwCfgSpec *cs, TfwCfgEntry *ce)
 {
 	int i;
+	int log_type = access_log_type;
 	const char *val;
 	bool off = false;
 
@@ -904,24 +908,37 @@ cfg_access_log_set(TfwCfgSpec *cs, TfwCfgEntry *ce)
 	TFW_CFG_ENTRY_FOR_EACH_VAL(ce, i, val) {
 		if (strcasecmp(val, "off") == 0) {
 			off = true;
-		} else if (strcasecmp(val, "dmesg") == 0) {
+		}
+		else if (strcasecmp(val, "dmesg") == 0) {
 #ifndef DEBUG
 			T_WARN("Using the access log via `dmesg` has significant performance"
 			       " overhead and may lead to kernel hangs under high loa\n");
 #endif
-			access_log_type |= ACCESS_LOG_DMESG;
-		} else if (strcasecmp(val, "mmap") == 0) {
-			access_log_type |= ACCESS_LOG_MMAP;
+			log_type |= ACCESS_LOG_DMESG;
+		}
+		else if (strcasecmp(val, "mmap") == 0) {
+			log_type |= ACCESS_LOG_MMAP;
+		}
+		else if (strcasecmp(val, "no_req_log") == 0) {
+			log_type |= ACCESS_LOG_NO_REQ_LOG;
 		} else {
 			T_ERR_NL("invalid access_log value: '%s'\n", val);
 			return -EINVAL;
 		}
 	}
 
-	if (off && access_log_type != ACCESS_LOG_OFF) {
+	if (off && log_type != ACCESS_LOG_OFF) {
 		T_ERR_NL("access_log 'off' value should be the only value\n");
 		return -EINVAL;
 	}
+
+	if ((log_type & ACCESS_LOG_NO_REQ_LOG)
+	    && !(log_type & (ACCESS_LOG_DMESG | ACCESS_LOG_MMAP))) {
+		T_ERR_NL("access_log 'no_req_log' requires 'dmesg' or 'mmap'\n");
+		return -EINVAL;
+	}
+
+	access_log_type = log_type;
 
 	return 0;
 }

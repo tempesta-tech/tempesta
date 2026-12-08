@@ -135,7 +135,7 @@ templater()
 		fi
 	done < "$tfw_cfg_path"
 
-	tfw_logger_config_path=$(echo "$cfg_content" | grep -oP 'access_log\s+.*logger_config=\K[^;]*' | sed 's/"//g' | sed "s/'//g")
+	tfw_logger_config_path=$(echo "$cfg_content" | grep -oP 'access_log\s+.*logger_config=\K[^;\s]+' | sed 's/"//g' | sed "s/'//g")
 
 	opts=$(get_opts "$cfg_content" "access_log")
 	while read -r line; do
