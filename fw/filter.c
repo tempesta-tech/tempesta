@@ -93,10 +93,13 @@ tfw_filter_block_ip(const TfwClient *cli, long duration)
 	tfw_cli_conn_abort_all((void *)cli);
 
 	/* TODO create records on all NUMA nodes. */
-	if (!tdb_entry_create(ip_filter_db, key, &rule, &len)) {
+	TdbRec *rec = tdb_entry_create(ip_filter_db, key, &rule, &len);
+	if (unlikely(!rec)) {
 		T_WARN_ADDR("cannot create blocking rule", addr, TFW_NO_PORT);
 		return false;
 	}
+
+	tdb_rec_put(ip_filter_db, rec);
 
 	if (access_log_dmesg_enabled())
 		T_WARN_ADDR("block client", addr, TFW_NO_PORT);
