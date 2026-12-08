@@ -37,10 +37,12 @@ MODULE_LICENSE("GPL");
  * TODO: Remove this when upstrem kernel fix the bug.
  *
  * Work around stale per-CPU chunk hints after unloading tfw_test. Padding
- * its current 3744-byte static per-CPU area past a 4 KiB allocator block
+ * its current 3776-byte static per-CPU area to a 4 KiB allocator block
  * forces a full chunk hint refresh when the module's allocation is freed.
+ *
+ * Check size using: size -A fw/t/unit/tfw_test.ko | rg '\.data\.\.percpu'
  */
-static DEFINE_PER_CPU(char[512], percpu_padding) __used;
+static DEFINE_PER_CPU(char[320], percpu_padding) __used;
 
 #define TFW_HTTP_SESS_MOD_INIT()						\
 do {										\
