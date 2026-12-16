@@ -93,7 +93,7 @@
 
 #include "lib/hash.h"
 #include "lib/str.h"
-#include "access_log.h"
+#include "event_log.h"
 #include "apm.h"
 #include "cache.h"
 #include "filter.h"
@@ -105,12 +105,12 @@
 #include "client.h"
 #include "http_msg.h"
 #include "http_sess.h"
-#include "log.h"
 #include "procfs.h"
 #include "server.h"
+#include "system_log.h"
 #include "tls.h"
 #include "apm.h"
-#include "access_log.h"
+#include "event_log.h"
 #include "vhost.h"
 #include "websocket.h"
 #include "tf_filter.h"
@@ -2956,7 +2956,8 @@ tfw_http_resp_pair(TfwHttpMsg *hmresp)
 end:
 	spin_unlock(&srv_conn->fwd_qlock);
 
-	T_WARN("Paired request missing, HTTP Response Splitting attack?\n");
+	log_suspicious_event(TFW_LOG_EVENT_SPLITTING_ATTACK, srv_conn->sk,
+			     false);
 	TFW_INC_STAT_BH(serv.msgs_otherr);
 
 	return -EINVAL;
@@ -5602,25 +5603,35 @@ tfw_h2_choose_close_type(ErrorType type, bool reply)
 	return T_DROP;
 }
 
-static void
+/*
+ * Block the client before logging or sending an attack response.
+ * Return whether an IP blocking rule was created.
+ */
+static inline bool
 tfw_http_req_filter_block_ip(TfwHttpReq *req)
 {
-	TfwVhost *dflt_vh = tfw_vhost_lookup_default();
+	TfwVhost *dflt_vh;
 	TfwClient *cli;
+	bool blocked = false;
 
+	/* IP blocking and attack replies are mutually exclusive. */
+	if (tfw_blk_flags & TFW_BLK_ATT_REPLY)
+		return false;
+
+	dflt_vh = tfw_vhost_lookup_default();
 	if (WARN_ON_ONCE(!dflt_vh))
-		return;
+		return false;
 
 	cli = req->peer ? : (TfwClient *)(req->conn ? req->conn->peer : NULL);
-	if (!cli)
+	if (!cli || !dflt_vh->frang_gconf->ip_block)
 		goto out;
 
-	if (dflt_vh->frang_gconf->ip_block)
-		tfw_filter_block_ip(cli,
-				    dflt_vh->frang_gconf->ip_block_duration);
+	blocked = tfw_filter_block_ip(cli,
+				      dflt_vh->frang_gconf->ip_block_duration);
 
 out:
 	tfw_vhost_put(dflt_vh);
+	return blocked;
 }
 
 static int
@@ -5642,8 +5653,6 @@ tfw_h2_error_resp(TfwHttpReq *req, int status, bool reply, ErrorType type,
 		if (!on_req_recv_event)
 			tfw_connection_abort(conn);
 		tfw_h2_req_unlink_and_close_stream(req);
-		if (type == TFW_ERROR_TYPE_ATTACK)
-			tfw_http_req_filter_block_ip(req);
 		goto free_req;
 	}
 
@@ -5732,8 +5741,6 @@ tfw_h1_error_resp(TfwHttpReq *req, int status, bool reply, ErrorType type,
 	if (!reply) {
 		if (!on_req_recv_event)
 			tfw_connection_abort(req->conn);
-		if (type == TFW_ERROR_TYPE_ATTACK)
-			tfw_http_req_filter_block_ip(req);
 		do_access_log_req(req, status, 0);
 		tfw_http_conn_req_clean(req);
 		goto out;
@@ -5761,15 +5768,12 @@ out:
 }
 
 /**
- * Function define logging and response behaviour during detection of
- * malformed or malicious messages. Mark client connection in special
- * manner to delay its closing until transmission of error response
- * will be finished.
+ * Handle malformed or malicious messages, including response generation
+ * and connection closing. Callers block the IP if needed and log the failure
+ * before invoking this helper, which may free the request.
  *
  * @req			- malicious or malformed request;
  * @status		- response status code to use;
- * @msg			- message to be logged. Can be NULL if the caller does
- *			  logging on their side;
  * @type		- TFW_ERROR_TYPE_ATTACK if the request was sent
  *			  intentionally.
  *			  TFW_ERROR_TYPE_DROP if the request should be
@@ -5787,13 +5791,11 @@ out:
  *			  T_DROP if it is error case and we need to reply.
  */
 static int
-tfw_http_cli_error_resp_and_log(TfwHttpReq *req, int status, const char *msg,
-				ErrorType type, bool on_req_recv_event,
-				TfwH2Err err_code)
+tfw_http_cli_error_resp(TfwHttpReq *req, int status, ErrorType type,
+			bool on_req_recv_event, TfwH2Err err_code)
 {
 	int r;
 	bool reply;
-	bool nolog;
 
 	/*
 	 * Error was happened and request should be dropped or blocked,
@@ -5803,20 +5805,8 @@ tfw_http_cli_error_resp_and_log(TfwHttpReq *req, int status, const char *msg,
 	 */
 	tfw_http_conn_msg_free(req->pair);
 
-	if (type == TFW_ERROR_TYPE_ATTACK) {
-		reply = tfw_blk_flags & TFW_BLK_ATT_REPLY;
-		nolog = tfw_blk_flags & TFW_BLK_ATT_NOLOG;
-	}
-	else {
-		reply = tfw_blk_flags & TFW_BLK_ERR_REPLY;
-		nolog = tfw_blk_flags & TFW_BLK_ERR_NOLOG;
-	}
-
-	/* Do not log client port as it doesn't provide useful information
-	 * and could contain outdated cached data.
-	 */
-	if (!nolog && msg)
-		T_WARN_ADDR(msg, &req->conn->peer->addr, TFW_NO_PORT);
+	reply = tfw_blk_flags & (type == TFW_ERROR_TYPE_ATTACK
+				 ? TFW_BLK_ATT_REPLY : TFW_BLK_ERR_REPLY);
 
 	if (TFW_MSG_H2(req)) {
 		r = tfw_h2_error_resp(req, status, reply, type,
@@ -5830,71 +5820,82 @@ tfw_http_cli_error_resp_and_log(TfwHttpReq *req, int status, const char *msg,
 	return r;
 }
 
+static inline int
+tfw_http_req_parse_drop_with_fin_nolog(TfwHttpReq *req, int status,
+				       TfwH2Err err_code)
+{
+	return tfw_http_cli_error_resp(req, status, TFW_ERROR_TYPE_BAD,
+				       true, err_code);
+}
+
+static inline int
+tfw_http_req_parse_attack_resp_nolog(TfwHttpReq *req, int status,
+				     TfwH2Err err_code)
+{
+	tfw_http_req_filter_block_ip(req);
+	return tfw_http_cli_error_resp(req, status, TFW_ERROR_TYPE_ATTACK,
+				       true, err_code);
+}
+
+#define __tfw_http_req_error_resp(req, status, err_code, type,		\
+				  on_req_recv_event, nolog_flag, ip_block, \
+				  log_event)				\
+({									\
+	if (!(tfw_blk_flags & (nolog_flag)))				\
+		log_suspicious_event(log_event, (req)->conn->sk, ip_block, \
+				     (status));				\
+	tfw_http_cli_error_resp((req), (status), type, on_req_recv_event, \
+				err_code);				\
+})
+
 /**
  * Unintentional error happen during request parsing, connection should
  * be alive.
  */
-static inline int
-tfw_http_req_parse_drop(TfwHttpReq *req, int status, const char *msg,
-			TfwH2Err err_code)
-{
-	return tfw_http_cli_error_resp_and_log(req, status, msg,
-					       TFW_ERROR_TYPE_DROP, true,
-					       err_code);
-}
+#define tfw_http_req_parse_drop(req, status, err_code, log_event)		\
+	__tfw_http_req_error_resp(req, status, err_code, TFW_ERROR_TYPE_DROP, \
+				  true, TFW_BLK_ERR_NOLOG, false, log_event)
 
 /**
  * Unintentional error happen during request parsing, connection should
  * be closed.
  */
-static inline int
-tfw_http_req_parse_drop_with_fin(TfwHttpReq *req, int status, const char *msg,
-				 TfwH2Err err_code)
-{
-	return tfw_http_cli_error_resp_and_log(req, status, msg,
-					       TFW_ERROR_TYPE_BAD, true,
-					       err_code);
-}
+#define tfw_http_req_parse_drop_with_fin(req, status, err_code, log_event) \
+	__tfw_http_req_error_resp(req, status, err_code, TFW_ERROR_TYPE_BAD, \
+				  true, TFW_BLK_ERR_NOLOG, false, log_event)
 
 /**
  * Attack is detected during request parsing.
  */
-static inline int
-tfw_http_req_parse_block(TfwHttpReq *req, int status, const char *msg,
-			 TfwH2Err err_code)
-{
-	return tfw_http_cli_error_resp_and_log(req, status, msg,
-					       TFW_ERROR_TYPE_ATTACK, true,
-					       err_code);
-}
+#define tfw_http_req_parse_attack_resp(req, status, err_code, log_event)	\
+({									\
+	bool ip_block = tfw_http_req_filter_block_ip((req));		\
+	__tfw_http_req_error_resp(req, status, err_code,		\
+				  TFW_ERROR_TYPE_ATTACK, true,		\
+				  TFW_BLK_ATT_NOLOG, ip_block, log_event);	\
+})
 
 /**
  * Unintentional error happen during request or response processing. Caller
  * function is not a part of ss_tcp_data_ready() function and manual connection
  * close will be performed.
  */
-static inline int
-tfw_http_req_drop(TfwHttpReq *req, int status, const char *msg,
-		  TfwH2Err err_code)
-{
-	return tfw_http_cli_error_resp_and_log(req, status, msg,
-					       TFW_ERROR_TYPE_DROP, false,
-					       err_code);
-}
+#define tfw_http_req_drop(req, status, err_code, log_event)		\
+	__tfw_http_req_error_resp(req, status, err_code, TFW_ERROR_TYPE_DROP, \
+				  false, TFW_BLK_ERR_NOLOG, false, log_event)
 
 /**
  * Attack is detected during request or response processing. Caller function is
  * not a part of ss_tcp_data_ready() function and manual connection close
  * will be performed.
  */
-static inline int
-tfw_http_req_block(TfwHttpReq *req, int status, const char *msg,
-		   TfwH2Err err_code)
-{
-	return tfw_http_cli_error_resp_and_log(req, status, msg,
-					       TFW_ERROR_TYPE_ATTACK, false,
-					       err_code);
-}
+#define tfw_http_req_attack_resp(req, status, err_code, log_event)		\
+({									\
+	bool ip_block = tfw_http_req_filter_block_ip((req));		\
+	__tfw_http_req_error_resp(req, status, err_code,		\
+				  TFW_ERROR_TYPE_ATTACK, false,		\
+				  TFW_BLK_ATT_NOLOG, ip_block, log_event);	\
+})
 
 /*
  * TODO: RFC 7540 8.1.2
@@ -6668,15 +6669,15 @@ next_msg:
 	case T_BAD:
 		T_DBG2("Drop invalid HTTP request\n");
 		TFW_INC_STAT_BH(clnt.msgs_parserr);
-		return tfw_http_req_parse_drop_with_fin(req, 400, NULL,
-							r == T_COMPRESSION
-							? HTTP2_ECODE_COMPRESSION
-							: HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_drop_with_fin_nolog(req, 400,
+							      r == T_COMPRESSION
+							      ? HTTP2_ECODE_COMPRESSION
+							      : HTTP2_ECODE_PROTO);
 	case T_BLOCK:
 		T_DBG2("Block invalid HTTP request\n");
 		TFW_INC_STAT_BH(clnt.msgs_parserr);
-		return tfw_http_req_parse_block(req, 403, NULL,
-						HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_attack_resp_nolog(req, 403,
+							    HTTP2_ECODE_PROTO);
 	case T_POSTPONE:
 		if (WARN_ON_ONCE(parsed != data_up.skb->len)) {
 			/*
@@ -6684,9 +6685,9 @@ next_msg:
 			 * all available data, but that weren't enough.
 			 */
 			TFW_INC_STAT_BH(clnt.msgs_otherr);
-			return tfw_http_req_parse_block(req, 500,
-					"Request parsing inconsistency",
-					HTTP2_ECODE_PROTO);
+			return tfw_http_req_parse_attack_resp(req, 500,
+				HTTP2_ECODE_PROTO,
+				TFW_LOG_EVENT_REQ_PARSE_INCONSISTENCY);
 		}
 		if (TFW_MSG_H2(req)) {
 			TfwH2Ctx *ctx = tfw_h2_context_unsafe(conn);
@@ -6711,11 +6712,9 @@ next_msg:
 			 */
 			if (ctx->hdr.flags & HTTP2_F_END_HEADERS) {
 				if (unlikely(tfw_http_parse_check_bodyless_meth(req))) {
-					return tfw_http_req_parse_drop_with_fin(req, 400,
-							"Request contains Content-Length"
-							" or Content-Type field"
-							" for bodyless method",
-							HTTP2_ECODE_PROTO);
+					return tfw_http_req_parse_drop_with_fin(req,
+						400, HTTP2_ECODE_PROTO,
+						TFW_LOG_EVENT_BODYLESS_METHOD_HEADERS);
 				}
 
 				__set_bit(TFW_HTTP_B_HEADERS_PARSED, req->flags);
@@ -6726,9 +6725,9 @@ next_msg:
 				if (likely(!tfw_h2_parse_req_finish(req)))
 					break;
 				TFW_INC_STAT_BH(clnt.msgs_otherr);
-				return	tfw_http_req_parse_drop_with_fin(req, 400,
-						"Request parsing inconsistency",
-						HTTP2_ECODE_PROTO);
+				return tfw_http_req_parse_drop_with_fin(req,
+					400, HTTP2_ECODE_PROTO,
+					TFW_LOG_EVENT_REQ_PARSE_INCONSISTENCY);
 			}
 		}
 
@@ -6736,9 +6735,9 @@ next_msg:
 		T_DBG3("TFW_HTTP_FSM_REQ_CHUNK return code %d\n", r);
 		if (r == T_BLOCK) {
 			TFW_INC_STAT_BH(clnt.msgs_filtout);
-			return tfw_http_req_parse_block(req, 403,
-					"postponed request has been filtered out",
-					HTTP2_ECODE_PROTO);
+			return tfw_http_req_parse_attack_resp(req, 403,
+							      HTTP2_ECODE_PROTO,
+							      TFW_LOG_EVENT_POSTPONED_REQ_FILTERED);
 		}
 
 		if (tfw_http_should_handle_expect(req)) {
@@ -6764,8 +6763,8 @@ next_msg:
 				 && (req->content_length != req->body.len))) {
 			TFW_INC_STAT_BH(clnt.msgs_otherr);
 			return tfw_http_req_parse_drop_with_fin(req, 500,
-				"Request parsing inconsistency",
-				HTTP2_ECODE_PROTO);
+				HTTP2_ECODE_PROTO,
+				TFW_LOG_EVENT_REQ_PARSE_INCONSISTENCY);
 		}
 	}
 
@@ -6777,9 +6776,9 @@ next_msg:
 
 	if (tfw_http_check_tfh_req_limit(req)) {
 		TFW_INC_STAT_BH(clnt.msgs_filtout);
-		return tfw_http_req_parse_block(req, 403,
-				"parsed request exceeded tfh limit",
-				HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_attack_resp(req, 403,
+						      HTTP2_ECODE_PROTO,
+						      TFW_LOG_EVENT_REQ_TFH_LIMIT_EXCEEDED);
 	}
 
 
@@ -6795,18 +6794,16 @@ next_msg:
 		/* Don't pipeline anything after UPGRADE request. */
 		if (test_bit(TFW_HTTP_B_CONN_UPGRADE, req->flags)) {
 			TFW_INC_STAT_BH(clnt.msgs_otherr);
-			return tfw_http_req_parse_block(req, 400,
-					"Request dropped: "
-					"Pipelined request received "
-					"after UPGRADE request",
-					HTTP2_ECODE_PROTO);
+			return tfw_http_req_parse_attack_resp(req, 400,
+				HTTP2_ECODE_PROTO,
+				TFW_LOG_EVENT_PIPELINED_REQ_AFTER_UPGRADE);
 		}
 		skb = ss_skb_split(skb, parsed);
 		if (unlikely(!skb)) {
 			TFW_INC_STAT_BH(clnt.msgs_otherr);
 			return tfw_http_req_parse_drop(req, 500,
-					"Can't split pipelined requests",
-					HTTP2_ECODE_PROTO);
+						       HTTP2_ECODE_PROTO,
+						       TFW_LOG_EVENT_PIPELINED_REQ_SPLIT_FAILED);
 		}
 		*split = skb;
 	} else {
@@ -6820,14 +6817,13 @@ next_msg:
 	 * while it's enough to parse only headers.
 	 */
 	if (!__check_authority_correctness(req)) {
-		return tfw_http_req_parse_drop(req, 400, "Invalid authority",
-					       HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_drop(req, 400, HTTP2_ECODE_PROTO,
+					       TFW_LOG_EVENT_INVALID_AUTHORITY);
 	}
 
 	if ((r = tfw_http_req_client_link(conn, req))) {
-		return tfw_http_req_parse_drop(req, 400, "request dropped: "
-				"incorrect X-Forwarded-For header",
-				HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_drop(req, 400, HTTP2_ECODE_PROTO,
+					       TFW_LOG_EVENT_INVALID_X_FORWARDED_FOR);
 	}
 
 	/*
@@ -6853,9 +6849,9 @@ next_msg:
 	 */
 	if (unlikely(r = tfw_http_tbl_action((TfwMsg *)req, &res))) {
 		TFW_INC_STAT_BH(clnt.msgs_filtout);
-		return tfw_http_req_parse_block(req, 403,
-				"request has been filtered out via http table",
-				HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_attack_resp(req, 403,
+						      HTTP2_ECODE_PROTO,
+						      TFW_LOG_EVENT_REQ_HTTP_TABLE_FILTERED);
 	}
 	if (res.type == TFW_HTTP_RES_VHOST) {
 		req->vhost = res.vhost;
@@ -6903,9 +6899,9 @@ next_msg:
 	/* Don't accept any following requests from the peer. */
 	if (r == T_BLOCK) {
 		TFW_INC_STAT_BH(clnt.msgs_filtout);
-		return tfw_http_req_parse_block(req, 403,
-				"parsed request has been filtered out",
-				HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_attack_resp(req, 403,
+						      HTTP2_ECODE_PROTO,
+						      TFW_LOG_EVENT_PARSED_REQ_FILTERED);
 	}
 
 	if (res.type == TFW_HTTP_RES_REDIR) {
@@ -6940,10 +6936,9 @@ next_msg:
 		if (TFW_HTTP_IS_METH_SAFE(req->method)
 			&& !TFW_HTTP_IS_METH_SAFE(req->method_override))
 		{
-			return tfw_http_req_parse_block(req, 400,
-					"request dropped: unsafe"
-					" method override",
-					HTTP2_ECODE_PROTO);
+			return tfw_http_req_parse_attack_resp(req, 400,
+							      HTTP2_ECODE_PROTO,
+							      TFW_LOG_EVENT_UNSAFE_METHOD_OVERRIDE);
 		}
 		req->method = req->method_override;
 	}
@@ -6971,8 +6966,8 @@ next_msg:
 
 	case TFW_HTTP_SESS_VIOLATE:
 		TFW_INC_STAT_BH(clnt.msgs_filtout);
-		return tfw_http_req_parse_block(req, 403, NULL,
-						HTTP2_ECODE_PROTO);
+		return tfw_http_req_parse_attack_resp_nolog(req, 403,
+							    HTTP2_ECODE_PROTO);
 
 	case TFW_HTTP_SESS_JS_NOT_SUPPORTED:
 		/*
@@ -6987,9 +6982,8 @@ next_msg:
 	case TFW_HTTP_SESS_FAILURE:
 		TFW_INC_STAT_BH(clnt.msgs_otherr);
 		return tfw_http_req_parse_drop_with_fin(req, 500,
-				"request dropped: internal error"
-				" in Sticky module",
-				HTTP2_ECODE_PROTO);
+							HTTP2_ECODE_PROTO,
+							TFW_LOG_EVENT_STICKY_INTERNAL_ERROR);
 	default:
 		BUG();
 	}
@@ -7177,9 +7171,9 @@ tfw_http_resp_filtout(TfwHttpMsg *hmresp)
 
 	tfw_http_popreq(hmresp, false);
 	TFW_INC_STAT_BH(serv.msgs_filtout);
-	/* The response is freed by tfw_http_req_block(). */
-	return tfw_http_req_block(req, 403, "response blocked: filtered out",
-				  HTTP2_ECODE_PROTO);
+	/* The response is freed by tfw_http_req_attack_resp(). */
+	return tfw_http_req_attack_resp(req, 403, HTTP2_ECODE_PROTO,
+					TFW_LOG_EVENT_RESP_FILTERED);
 }
 
 /*
@@ -7274,9 +7268,9 @@ tfw_http_resp_cache(TfwHttpMsg *hmresp)
 	if (tfw_gfsm_move(&hmresp->conn->state, TFW_HTTP_FSM_RESP_MSG_FWD,
 			  &data)) {
 		TFW_INC_STAT_BH(serv.msgs_filtout);
-		/* The response is freed by tfw_http_req_block(). */
-		return tfw_http_req_block(req, 403, "response blocked: filtered out",
-					  HTTP2_ECODE_PROTO);
+		/* The response is freed by tfw_http_req_attack_resp(). */
+		return tfw_http_req_attack_resp(req, 403, HTTP2_ECODE_PROTO,
+						TFW_LOG_EVENT_RESP_FILTERED);
 	}
 
 	/*
@@ -7369,9 +7363,9 @@ tfw_http_resp_terminate(TfwHttpMsg *hm)
 			TfwHttpReq *req = hm->req;
 
 			tfw_http_popreq(hm, false);
-			/* The response is freed by tfw_http_req_block(). */
-			tfw_http_req_block(req, 502, "response blocked: filtered out",
-					HTTP2_ECODE_PROTO);
+			/* The response is freed by tfw_http_req_attack_resp(). */
+			tfw_http_req_attack_resp(req, 502, HTTP2_ECODE_PROTO,
+						 TFW_LOG_EVENT_RESP_FILTERED);
 			TFW_INC_STAT_BH(serv.msgs_filtout);
 			return;
 		}
@@ -7422,15 +7416,14 @@ tfw_http_resp_fwd_stale(TfwHttpMsg *hmresp)
 	if (tfw_gfsm_move(&hmresp->conn->state, TFW_HTTP_FSM_RESP_MSG_FWD,
 			  &data)) {
 		TFW_INC_STAT_BH(serv.msgs_filtout);
-		/* The response is freed by tfw_http_req_block(). */
-		return tfw_http_req_block(req, 403, "response blocked: filtered out",
-					  HTTP2_ECODE_PROTO);
+		/* The response is freed by tfw_http_req_attack_resp(). */
+		return tfw_http_req_attack_resp(req, 403, HTTP2_ECODE_PROTO,
+						TFW_LOG_EVENT_RESP_FILTERED);
 	}
 
 	if (!__tfw_http_resp_fwd_stale(hmresp)) {
-		tfw_http_req_drop(req, 502,
-				  "response dropped: processing error",
-				  HTTP2_ECODE_PROTO);
+		tfw_http_req_drop(req, 502, HTTP2_ECODE_PROTO,
+				  TFW_LOG_EVENT_RESP_PROCESSING_ERROR);
 		TFW_INC_STAT_BH(serv.msgs_otherr);
 		return T_BAD;
 	}
@@ -7733,9 +7726,8 @@ bad_msg:
 
 	if (!filtout && tfw_http_resp_should_fwd_stale(bad_req, 502)) {
 		if (!__tfw_http_resp_fwd_stale(hmresp)) {
-			tfw_http_req_drop(bad_req, 502,
-					  "response dropped: processing error",
-					  HTTP2_ECODE_PROTO);
+			tfw_http_req_drop(bad_req, 502, HTTP2_ECODE_PROTO,
+					  TFW_LOG_EVENT_RESP_PROCESSING_ERROR);
 			TFW_INC_STAT_BH(serv.msgs_otherr);
 		}
 		/*
@@ -7754,15 +7746,14 @@ bad_msg:
 		 */
 		r = T_BAD;
 	} else {
-		/* The response is freed by tfw_http_req_block/drop(). */
+		/* The response is freed by the attack/drop response helpers. */
 		if (filtout) {
-			r = tfw_http_req_block(bad_req, 502,
-					       "response blocked: filtered out",
-					       HTTP2_ECODE_PROTO);
+			r = tfw_http_req_attack_resp(bad_req, 502,
+						     HTTP2_ECODE_PROTO,
+						     TFW_LOG_EVENT_RESP_FILTERED);
 		} else {
-			tfw_http_req_drop(bad_req, 502,
-					  "response dropped: processing error",
-					  HTTP2_ECODE_PROTO);
+			tfw_http_req_drop(bad_req, 502, HTTP2_ECODE_PROTO,
+					  TFW_LOG_EVENT_RESP_PROCESSING_ERROR);
 			/*
 			 * Close connection with backend immediately
 			 * and try to re-establish it later.
@@ -7785,9 +7776,8 @@ __tfw_upgrade_in_queue(TfwCliConn *cli_conn)
 	if (req_prev && test_bit(TFW_HTTP_B_UPGRADE_WEBSOCKET,
 				 req_prev->flags))
 	{
-		T_WARN_ADDR("Request dropped: Pipelined request received after "
-			    "UPGRADE request", &cli_conn->peer->addr,
-			    TFW_NO_PORT);
+		log_suspicious_event(TFW_LOG_EVENT_PIPELINED_REQ_AFTER_UPGRADE,
+				     cli_conn->sk, false, 0);
 		return T_BAD;
 	}
 

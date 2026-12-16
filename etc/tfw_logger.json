@@ -1,13 +1,13 @@
 {
     "log_path": "/var/log/tempesta/tfw_logger.log",
     "access_log": {
-        "plugin_path": "/home/kestrel/escudo/fw/logger/access_log_plugin/access_log.so",
+        "plugin_path": "/opt/tempesta/logger/access_log_plugin/access_log.so",
         "host": "localhost",
         "port": 9000,
         "user": "default",
         "password": "",
         "db_name": "default",
-        "table_name": "access_log",
+        "access_log_table_name": "access_log",
         "max_events": 1000,
         "max_wait_ms": 100
     }
