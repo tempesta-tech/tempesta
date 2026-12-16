@@ -92,13 +92,13 @@ __tfw_event_log_dmesg(const TfwAddr *addr, const char *fmt, ...) __printf(2, 3);
 #define EV_UINT(value) ((unsigned int)(value))
 #define EV_CHAR(value) ((int)(unsigned char)(value))
 #define EV_STR(str, size) EV_PRINTF_ARGS((size), (str))
-#define DEFINE_EVENT(name, proto, assign, text_fmt, description)		\
-	static inline void name##_log_dmesg(const TfwAddr *_addr, proto)	\
+#define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
+	static inline void name##_log_dmesg(const TfwAddr *_addr, proto) \
 	{								\
 		__tfw_event_log_dmesg(_addr, text_fmt, assign);		\
 	}
 #define DEFINE_EVENT_NO_PARAMS(name, text_str, description)		\
-	static inline void name##_log_dmesg(const TfwAddr *_addr)		\
+	static inline void name##_log_dmesg(const TfwAddr *_addr)	\
 	{								\
 		__tfw_event_log_dmesg(_addr, text_str);			\
 	}
@@ -196,11 +196,11 @@ typedef enum {
 	TFW_SU_LOG_MAX
 } TfwSuspiciousLogFields;
 
-#define TFW_MMAP_LOG_FIELD_IS_SET(event, field) \
+#define TFW_MMAP_LOG_FIELD_IS_SET(event, field)				\
 	((event)->fields >> field & 1)
-#define TFW_MMAP_LOG_FIELD_SET(event, field) \
+#define TFW_MMAP_LOG_FIELD_SET(event, field)				\
 	((event)->fields |= 1 << (field))
-#define TFW_MMAP_LOG_FIELD_RESET(event, field) \
+#define TFW_MMAP_LOG_FIELD_RESET(event, field)				\
 	((event)->fields &= ~((u16)1 << (field)))
 #define TFW_MMAP_LOG_ENABLE_ALL_FIELDS(type) ((1 << type) - 1)
 
@@ -230,47 +230,47 @@ access_log_dmesg_enabled(void)
 			       sk, addr_override, ip_block, ...)	\
 do {									\
 	this_cpu_inc(log_event_counters[event_type]);			\
-	if (access_log_type & (ACCESS_LOG_MMAP | ACCESS_LOG_DMESG)) {	\
-		TfwAddr __tfw_log_addr;					\
-		const TfwAddr *__tfw_log_addr_ptr = &__tfw_log_addr;	\
-		unsigned short __tfw_log_local_port;			\
+	if (!(access_log_type & (ACCESS_LOG_MMAP | ACCESS_LOG_DMESG)))	\
+		break;							\
+	TfwAddr __tfw_log_addr;						\
+	const TfwAddr *__tfw_log_addr_ptr = &__tfw_log_addr;		\
+	unsigned short __tfw_log_local_port;				\
 									\
-		if ((sk)) {						\
-			__tfw_log_local_port = inet_sk((sk))->inet_sport; \
-			if (!(addr_override))				\
-				ss_getpeername((sk), &__tfw_log_addr);	\
-			else						\
-				__tfw_log_addr_ptr = (addr_override);	\
-		} else {						\
-			if (!(addr_override))				\
-				__tfw_log_addr = (TfwAddr){};		\
-			else						\
-				__tfw_log_addr_ptr = (addr_override);	\
-			__tfw_log_local_port = 0;			\
-		}							\
-		if (access_log_type & ACCESS_LOG_MMAP) {		\
-			TfwEventParams __tfw_log_params = {		\
-				.type = log_type,			\
-				.fields_max =				\
-					TFW_MMAP_LOG_ENABLE_ALL_FIELDS(field_prefix##_MAX),\
-				.body_field = field_prefix##_EVENT_BODY, \
-				.dropped_field = field_prefix##_DROPPED	\
-			};						\
-									\
-			event_type##_log(__tfw_log_params, __tfw_log_addr_ptr,\
-					 __tfw_log_local_port, ip_block, \
-					 ##__VA_ARGS__);		\
-		}							\
-		if (access_log_type & ACCESS_LOG_DMESG)			\
-			event_type##_log_dmesg(((sk) || (addr_override)) ? \
-					       __tfw_log_addr_ptr : NULL, \
-					       ##__VA_ARGS__);		\
+	if ((sk)) {							\
+		__tfw_log_local_port = inet_sk((sk))->inet_sport;	\
+		if (!(addr_override))					\
+			ss_getpeername((sk), &__tfw_log_addr);		\
+		else							\
+			__tfw_log_addr_ptr = (addr_override);		\
+	} else {							\
+		if (!(addr_override))					\
+			__tfw_log_addr = (TfwAddr){};			\
+		else							\
+			__tfw_log_addr_ptr = (addr_override);		\
+		__tfw_log_local_port = 0;				\
 	}								\
+	if (access_log_type & ACCESS_LOG_MMAP) {			\
+		TfwEventParams __tfw_log_params = {			\
+			.type = log_type,				\
+			.fields_max =					\
+				TFW_MMAP_LOG_ENABLE_ALL_FIELDS(field_prefix##_MAX),\
+			.body_field = field_prefix##_EVENT_BODY,	\
+			.dropped_field = field_prefix##_DROPPED		\
+		};							\
+									\
+		event_type##_log(__tfw_log_params, __tfw_log_addr_ptr,	\
+				 __tfw_log_local_port, ip_block,	\
+				 ##__VA_ARGS__);			\
+	}								\
+	if (access_log_type & ACCESS_LOG_DMESG)				\
+		event_type##_log_dmesg(((sk) || (addr_override)) ?	\
+				       __tfw_log_addr_ptr : NULL,	\
+				       ##__VA_ARGS__);			\
 } while (0)
 
-#define log_dos_event_addr(event_type, sk, addr_override, ip_block, ...)	\
+#define log_dos_event_addr(event_type, sk, addr_override, ip_block, ...) \
 	__log_event_if_enabled(event_type, TFW_MMAP_LOG_TYPE_SECURITY,	\
-			       TFW_DOS_LOG, sk, addr_override, ip_block,	\
+			       TFW_DOS_LOG, sk, addr_override, ip_block, \
 			       ##__VA_ARGS__)
 
 #define log_dos_event(event_type, sk, ip_block, ...)			\

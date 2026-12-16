@@ -65,7 +65,7 @@ ClickHouseDecorator::ensure_table_created() noexcept
 		return true;
 
 	needs_create_table_ = !client_->execute(table_creation_query_);
-	return needs_create_table_;
+	return !needs_create_table_;
 }
 
 bool

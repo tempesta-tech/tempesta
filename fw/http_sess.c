@@ -439,11 +439,8 @@ end_##f:								\
 			b = hi ? hex_asc_hi((hmac)[i])			\
 			       : hex_asc_lo((hmac)[i]);			\
 			if (b != *tr) {					\
-				char buf[sizeof(hmac) * 2];		\
-				bin2hex(buf, hmac, sizeof(hmac));	\
 				sess_warn(TFW_LOG_EVENT_BAD_STICKY_COOKIE_HMAC, \
-					  sk, *tr, i, ts,		\
-					  (int)sizeof(hmac) * 2, buf);	\
+					  sk, *tr, i, ts);		\
 				r = TFW_HTTP_SESS_BAD_COOKIE;		\
 				goto end;				\
 			}						\

@@ -187,8 +187,7 @@ frang_time_quantum(unsigned short tframe)
 }
 
 static int
-frang_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, TfwAddr *addr,
-		 struct sock *sk)
+frang_conn_limit(FrangAcc *ra, FrangGlobCfg *conf, struct sock *sk)
 {
 	const unsigned long ts = frang_time_quantum(conf->conn_rate_tf);
 	const int i = ts % FRANG_FREQ;
@@ -315,7 +314,7 @@ frang_conn_new(struct sock *sk, struct sk_buff *skb)
 	 * and to configure it, while making some of the limits to be global
 	 * for a single client is absolutely straight-forward.
 	 */
-	r = frang_conn_limit(ra, dflt_vh->frang_gconf, &addr, sk);
+	r = frang_conn_limit(ra, dflt_vh->frang_gconf, sk);
 	if (unlikely(r == T_BLOCK) && dflt_vh->frang_gconf->ip_block)
 		tfw_filter_block_ip(cli,
 				    dflt_vh->frang_gconf->ip_block_duration);
@@ -546,7 +545,7 @@ frang_http_ct_check(const TfwHttpReq *req, FrangAcc *ra, FrangCtVals *ct_vals,
 	s = TFW_STR_CHUNK(&field, 0);
 	if (s) {
 		frang_msg(TFW_LOG_EVENT_RESTRICTED_CT_HDR, req->conn->sk,
-			  ip_block, PR_TFW_STR(s));
+			  ip_block, s->len, s->data);
 	} else {
 		frang_msg(TFW_LOG_EVENT_EMPTY_CT_HDR, req->conn->sk, ip_block);
 	}
@@ -688,8 +687,8 @@ frang_http_domain_fronting_check(const TfwHttpReq *req, FrangAcc *ra,
 				       : null_name;
 		req_name = req->vhost ? req->vhost->name : null_name;
 		frang_msg(TFW_LOG_EVENT_VHOST_SNI_NOT_MATCH_AUTH,
-			  req->conn->sk, ip_block, PR_TFW_STR(&tls_name),
-			  PR_TFW_STR(&req_name));
+			  req->conn->sk, ip_block, tls_name.len,
+			  tls_name.data, req_name.len, req_name.data);
 		tfw_vhost_put(tls_vhost);
 		return T_BLOCK;
 	}

@@ -223,12 +223,9 @@ DEFINE_EVENT_NO_PARAMS(TFW_LOG_EVENT_RESPONSE_SPLITTING,
 		       "parser: Transfer-Encoding chunked and Content-Length in same response considered as attempt to Response splitting attack.",
 		       "Conflicting Transfer-Encoding and Content-Length in a response")
 DEFINE_EVENT(TFW_LOG_EVENT_BAD_STICKY_COOKIE_HMAC,
-	     EV_PROTO(unsigned char value, int pos, unsigned long ts,
-		      int size, const char *str),
-	     EV_ASSIGN(EV_CHAR(value), EV_INT(pos), EV_ULONG(ts),
-		       EV_STR(str, size)),
-	     "http_sess: bad received HMAC value %c(pos=%d)," \
-	     " ts=%lu orig_hmac=[%.*s]",
+	     EV_PROTO(unsigned char value, int pos, unsigned long ts),
+	     EV_ASSIGN(EV_CHAR(value), EV_INT(pos), EV_ULONG(ts)),
+	     "http_sess: bad received HMAC value %c(pos=%d), ts=%lu",
 	     "Sticky cookie authentication failed")
 DEFINE_EVENT(TFW_LOG_EVENT_BAD_STICKY_COOKIE_LENGTH,
 	     EV_PROTO(unsigned long value, unsigned long limit),

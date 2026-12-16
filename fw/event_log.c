@@ -469,7 +469,7 @@ static void
 do_access_log_req_mmap(TfwHttpReq *req, u16 resp_status,
 		       u64 resp_content_length)
 {
-	u64 *dropped = this_cpu_ptr(&mmap_log_dropped), dropped_tmp;
+	u64 *dropped = this_cpu_ptr(&mmap_log_dropped), dropped_tmp = 0;
 	TfwBinLogEvent *event;
 	TfwLogWriter writer = {};
 	unsigned int resp_time;

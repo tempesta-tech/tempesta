@@ -20,7 +20,6 @@
  * this program; if not, write to the Free Software Foundation, Inc., 59
  * Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  */
-
 #include <array>
 #include <cstring>
 #include <iostream>
@@ -35,7 +34,7 @@ constexpr auto make_log_formats() {
 
 #define DEFINE_EVENT(name, proto, assign, text_fmt, description)	\
 	arr[TfwLogEventType::name] = text_fmt;
-#define DEFINE_EVENT_NO_PARAMS(name, text_str, description)	\
+#define DEFINE_EVENT_NO_PARAMS(name, text_str, description)		\
 	arr[TfwLogEventType::name] = text_str;
 #include "../../fw/event_types.h"
 #undef DEFINE_EVENT
